@@ -1,9 +1,10 @@
-import { mkdtempSync, readdirSync, statSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { appendFileSync, mkdirSync, mkdtempSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { handle, REQUEST_TIMEOUT_MS } from "../src/hooks.js";
-import { load } from "../src/state.js";
+import { handle, LESSONS_TIMEOUT_MS, lessons, LessonsTimeout, NO_LESSONS, NO_SESSION, NO_SESSION_ID } from "../src/hooks.js";
+import { load, stateDir } from "../src/state.js";
 
 const TOKEN = "write-token-secret";
 const HEALTH = {
@@ -13,9 +14,12 @@ const HEALTH = {
 };
 
 /** A fake exec server answering the runner-api 6 routes the hooks use. */
-function fakeServer(lessons: string | null = "Run the tests first.") {
+function fakeServer(lessonText: string | null = "Run the tests first.") {
   const requests: Array<{ path: string; body: Record<string, any> }> = [];
-  const lost = { recordings: 0, failingTurns: 0, failingStatus: 500, failingLessons: false, failingOpens: 0 };
+  const lost = {
+    recordings: 0, failingTurns: 0, failingStatus: 500, failingLessons: false, lessonStatus: 500, failingOpens: 0,
+    lessons: lessonText,
+  };
   const fetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
     const path = new URL(String(input)).pathname;
     if (path === "/exec/health") return Response.json(HEALTH);
@@ -43,59 +47,153 @@ function fakeServer(lessons: string | null = "Run the tests first.") {
       return Response.json({ turn_id: "turn-1", recording_id: "rec-1" });
     }
     if (path.endsWith("/lesson-retrievals") && lost.failingLessons) {
-      return Response.json({ error: "internal_error", message: "x" }, { status: 500 });
+      return Response.json({ error: "x", message: "x" }, { status: lost.lessonStatus });
     }
     if (path.endsWith("/lesson-retrievals")) {
-      return Response.json({ ok: true, lesson_context: lessons ? { text: lessons, retrieval_id: "r1" } : null });
+      const context = lost.lessons ? { text: lost.lessons, retrieval_id: "r1" } : null;
+      return Response.json({ ok: true, lesson_context: context });
     }
     if (path.endsWith("/steps/record")) return Response.json({ ok: true, step_uuid: body.step_uuid });
     return Response.json({ ok: true });
   }) as unknown as typeof globalThis.fetch;
   const paths = () => requests.map((r) => r.path.replace("/exec/traces/trace-1", "") || r.path);
-  return { fetch, requests, paths, lost };
+  const records = () => requests.filter((r) => r.path.endsWith("/record")).map((r) => r.body);
+  return { fetch, requests, paths, records, lost };
 }
 
 const event = (name: string, fields: Record<string, unknown> = {}) => ({
   hook_event_name: name, session_id: "s1", cwd: "/work/my-repo", ...fields,
 });
 
+/** The transcript lines of one response: Claude Code writes one per content block. */
+function assistant(id: string, model: string, inputTokens: number) {
+  const usage = { input_tokens: inputTokens, output_tokens: 10, cache_read_input_tokens: 100, cache_creation_input_tokens: 1 };
+  return [
+    { type: "assistant", message: { id, model, usage, content: [{ type: "thinking" }] } },
+    { type: "assistant", message: { id, model, usage, content: [{ type: "text", text: "x" }] } },
+  ];
+}
+
+function append(path: string, ...entries: object[]) {
+  appendFileSync(path, entries.map((entry) => `${JSON.stringify(entry)}\n`).join(""));
+}
+
 let dir: string;
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), "sovara-claude-code-"));
-  vi.stubEnv("CLAUDE_PLUGIN_DATA", dir);
+  vi.stubEnv("HOME", dir);
   vi.stubEnv("SOVARA_EXEC_SERVER_URL", "http://exec.test");
+  vi.stubEnv("SOVARA_PROJECT", "");
+  vi.stubEnv("CLAUDE_CODE_SESSION_ID", "");
 });
 
 describe("Claude Code hooks", () => {
-  it("records a session with lessons, tool calls and the reply", async () => {
+  it("records a session with lessons, tool calls, the reply, its model and the trace I/O", async () => {
     const server = fakeServer();
     const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
     const run = (name: string, fields?: Record<string, unknown>) => handle(event(name, fields), { fetch: server.fetch });
+    const transcript = join(dir, "transcript.jsonl");
+    append(transcript, ...assistant("old", "claude-old", 999));
 
-    expect(await run("SessionStart", { source: "startup" })).toBeNull();
-    const output = await run("UserPromptSubmit", { prompt: "Fix the build" });
+    const started = await run("SessionStart", { source: "startup" });
+    const output = await run("UserPromptSubmit", { prompt: "Fix the build", transcript_path: transcript });
+    append(
+      transcript,
+      { type: "user", message: { content: "Fix the build" } },
+      ...assistant("m1", "claude-opus-5-5", 5),
+      { type: "assistant", isSidechain: true, message: { id: "sub", model: "x" } },
+      ...assistant("m2", "claude-opus-5-5", 7),
+    );
     await run("PostToolUse", { tool_name: "Bash", tool_input: { command: "make" }, tool_response: { stdout: "ok" }, tool_use_id: "t1" });
     await run("PostToolUseFailure", { tool_name: "Bash", tool_input: { command: "x" }, error: "Exit code 1", tool_use_id: "t2" });
-    await run("Stop", { last_assistant_message: "Fixed it." });
-    await run("Stop", { last_assistant_message: "Also done." });
+    await run("Stop", { last_assistant_message: "Fixed it.", transcript_path: transcript });
+    append(transcript, ...assistant("m3", "claude-opus-5-5", 3));
+    await run("Stop", { last_assistant_message: "Also done.", transcript_path: transcript });
     await run("SessionEnd", { reason: "other" });
 
+    const context = JSON.parse(started!).hookSpecificOutput.additionalContext;
+    expect(context).toContain("Sovara project: my-repo.");
+    expect(context).toContain("sovara-claude-code lessons");
     expect(JSON.parse(output!).hookSpecificOutput.additionalContext).toBe("Run the tests first.");
     expect(server.paths()).toEqual([
-      "/exec/traces", "/turns", "/lesson-retrievals", "/steps/record", "/steps/record", "/steps/record", "/steps/record", "/complete",
+      "/exec/traces", "/turns", "/exec/log-fields", "/lesson-retrievals", "/steps/record", "/steps/record",
+      "/steps/record", "/exec/log-fields", "/steps/record", "/exec/log-fields", "/complete",
     ]);
     expect([server.requests[0].body.project_name, server.requests[0].body.trace_id]).toEqual(["my-repo", "claude-code:s1"]);
-    const [tool, failed, reply, later] = server.requests.filter((r) => r.path.endsWith("/record")).map((r) => r.body);
+    const traceIo = server.requests.filter((r) => r.path === "/exec/log-fields").map((r) => r.body.payload);
+    expect(traceIo).toEqual([
+      { trace_id: "trace-1", trace_input: "Fix the build" },
+      { trace_id: "trace-1", trace_output: "Fixed it." },
+      { trace_id: "trace-1", trace_output: "Also done." },
+    ]);
+    const [tool, failed, reply, later] = server.records();
     expect([tool.call.value.name, tool.turn_id]).toEqual(["Bash", "turn-1"]);
     expect(failed.outcome.value.status).toBe("error");
+    expect(reply.call.value.model).toBe("claude-opus-5-5");
     expect(reply.outcome.value.output.message.content[0].text).toBe("Fixed it.");
+    // Two responses, each written as two lines; the earlier turn and the subagent are left out.
+    expect(reply.outcome.value.output.usage).toEqual({
+      input_tokens: 12, output_tokens: 20, cache_read_tokens: 200, cache_write_tokens: 2,
+    });
     expect(reply.execution.value.injected_retrieval_id).toBe("r1");
     expect(reply.execution.value.input.messages.map((m: any) => m.content[0].text))
       .toEqual(["Fix the build", "Run the tests first."]);
-    // A retrieval belongs to one step; a later reply in the same turn records none.
+    // A retrieval belongs to one step; a later reply in the same turn records none and counts
+    // only the responses after the previous reply.
     expect(later.execution ?? null).toBeNull();
-    expect(readdirSync(dir).filter((n) => n.endsWith(".json"))).toEqual([]);
+    expect(later.outcome.value.output.usage.input_tokens).toBe(3);
+    expect(readdirSync(stateDir()).filter((n) => n.endsWith(".json"))).toEqual([]);
     expect(JSON.stringify(errors.mock.calls)).not.toContain(TOKEN);
+  });
+
+  it("keeps the recording and the context of a resumed session", async () => {
+    const server = fakeServer();
+    await handle(event("SessionStart", { source: "startup" }), { fetch: server.fetch });
+    const resumed = await handle(event("SessionStart", { source: "compact" }), { fetch: server.fetch });
+    expect(server.paths()).toEqual(["/exec/traces"]);
+    expect(resumed).toContain("Sovara project: my-repo.");
+  });
+
+  it("keeps a session from version 0.2.0 in its folder's project", async () => {
+    const server = fakeServer();
+    const clone = join(dir, "my-checkout");
+    execFileSync("git", ["init", "-q", clone]);
+    execFileSync("git", ["-C", clone, "remote", "add", "origin", "git@x:acme/loan-calculator.git"]);
+    // Version 0.2.0 kept state, without a project, in Claude Code's plugin data directory.
+    const pluginData = join(dir, "plugin-data");
+    mkdirSync(pluginData);
+    writeFileSync(join(pluginData, "s1.json"), JSON.stringify({ session: "h", turn: null, prompt: null }));
+    vi.stubEnv("CLAUDE_PLUGIN_DATA", pluginData);
+
+    const started = await handle(event("SessionStart", { source: "resume", cwd: clone }), { fetch: server.fetch });
+
+    expect(started).toContain("Sovara project: my-checkout.");
+    expect(load("s1")!.project).toBe("my-checkout");
+    expect(readdirSync(pluginData)).toEqual([]);
+    expect(server.requests).toEqual([]);
+  });
+
+  it("makes only the first prompt the trace input", async () => {
+    const server = fakeServer();
+    await handle(event("SessionStart", { source: "startup" }), { fetch: server.fetch });
+    await handle(event("UserPromptSubmit", { prompt: "first" }), { fetch: server.fetch });
+    await handle(event("UserPromptSubmit", { prompt: "second" }), { fetch: server.fetch });
+    expect(server.paths().filter((p) => p === "/exec/log-fields")).toHaveLength(1);
+  });
+
+  it("records to the configured project, else the repository's", async () => {
+    const server = fakeServer();
+    const clone = join(dir, "my-checkout");
+    mkdirSync(join(clone, "src"), { recursive: true });
+    execFileSync("git", ["init", "-q", clone]);
+    execFileSync("git", ["-C", clone, "remote", "add", "origin", "git@github.com:acme/loan-calculator.git"]);
+
+    await handle(event("SessionStart", { cwd: join(clone, "src") }), { fetch: server.fetch });
+    vi.stubEnv("SOVARA_PROJECT", "Lending team");
+    await handle({ ...event("SessionStart", { cwd: clone }), session_id: "s2" }, { fetch: server.fetch });
+
+    const opened = server.requests.filter((r) => r.path === "/exec/traces").map((r) => r.body.project_name);
+    expect(opened).toEqual(["loan-calculator", "Lending team"]);
   });
 
   it("reopens a recording the server lost at the next prompt", async () => {
@@ -106,7 +204,9 @@ describe("Claude Code hooks", () => {
     const output = await handle(event("UserPromptSubmit", { prompt: "Fix the build" }), { fetch: server.fetch });
 
     expect(output).not.toBeNull();
-    expect(server.paths()).toEqual(["/exec/traces", "/turns", "/exec/traces", "/turns", "/lesson-retrievals"]);
+    expect(server.paths()).toEqual([
+      "/exec/traces", "/turns", "/exec/traces", "/turns", "/exec/log-fields", "/lesson-retrievals",
+    ]);
     expect(server.requests[2].body.trace_id).toBe("claude-code:s1");
   });
 
@@ -130,9 +230,11 @@ describe("Claude Code hooks", () => {
     expect(await handle(event("UserPromptSubmit", { prompt: "second" }), { fetch: server.fetch })).toBeNull();
     await handle(event("Stop", { last_assistant_message: "Done." }), { fetch: server.fetch });
 
-    const reply = server.requests.at(-1)!.body;
+    const reply = server.records().at(-1)!;
     expect(reply.turn_id).toBe("turn-1");
     expect(reply.call.value.input.messages[0].content[0].text).toBe("second");
+    // Without a transcript the model and usage stay unknown.
+    expect(reply.call.value.model ?? null).toBeNull();
     // The first turn's lessons were not added to this prompt.
     expect(reply.execution ?? null).toBeNull();
   });
@@ -144,14 +246,9 @@ describe("Claude Code hooks", () => {
     await handle(event("SessionStart", { source: "startup" }), { fetch: server.fetch });
 
     expect(await handle(event("UserPromptSubmit", { prompt: "hi" }), { fetch: server.fetch })).not.toBeNull();
-    expect(server.paths()).toEqual(["/exec/traces", "/exec/traces", "/turns", "/lesson-retrievals"]);
-  });
-
-  it("keeps the recording of a resumed session", async () => {
-    const server = fakeServer();
-    await handle(event("SessionStart", { source: "startup" }), { fetch: server.fetch });
-    await handle(event("SessionStart", { source: "resume" }), { fetch: server.fetch });
-    expect(server.paths()).toEqual(["/exec/traces"]);
+    expect(server.paths()).toEqual([
+      "/exec/traces", "/exec/traces", "/turns", "/exec/log-fields", "/lesson-retrievals",
+    ]);
   });
 
   // An unreachable server is retried for the SDK's 5 s budget, within Claude Code's 15 s limit.
@@ -159,7 +256,7 @@ describe("Claude Code hooks", () => {
     const server = fakeServer();
     vi.spyOn(console, "error").mockImplementation(() => undefined);
     await handle(event("SessionStart", { source: "startup" }), { fetch: server.fetch });
-    expect(statSync(join(dir, "s1.json")).mode & 0o777).toBe(0o600);
+    expect(statSync(join(stateDir(), "s1.json")).mode & 0o777).toBe(0o600);
 
     const down = vi.fn(async () => {
       throw new TypeError("fetch failed");
@@ -169,17 +266,68 @@ describe("Claude Code hooks", () => {
     expect(() => load("../escape")).toThrow();
   });
 
-  it("gives every request a timeout that fits inside the hook limit", async () => {
+  it("ends a retried lesson retrieval at the lessons timeout", async () => {
     const server = fakeServer();
-    const signals: (AbortSignal | null | undefined)[] = [];
-    const fetch = ((input: string | URL | Request, init?: RequestInit) => {
-      signals.push(init?.signal);
-      return server.fetch(input, init);
-    }) as typeof globalThis.fetch;
-    await handle(event("SessionStart", { source: "startup" }), { fetch });
-    expect(await handle(event("UserPromptSubmit", { prompt: "hi" }), { fetch })).not.toBeNull();
-    expect(signals.length).toBeGreaterThan(0);
-    expect(signals.every((signal) => signal instanceof AbortSignal)).toBe(true);
-    expect(REQUEST_TIMEOUT_MS * 3).toBeLessThan(15_000);
+    await handle(event("SessionStart", { source: "startup" }), { fetch: server.fetch });
+    server.lost.failingLessons = true;
+    server.lost.lessonStatus = 503; // retried by the SDK
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const output = handle(event("UserPromptSubmit", { prompt: "hi" }), { fetch: server.fetch });
+      await vi.advanceTimersByTimeAsync(LESSONS_TIMEOUT_MS);
+      expect(await output).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(server.paths().filter((p) => p === "/lesson-retrievals").length).toBeGreaterThan(1);
+  });
+
+  it("counts a reply still being written toward the next reply", async () => {
+    const server = fakeServer();
+    const transcript = join(dir, "transcript.jsonl");
+    appendFileSync(transcript, "");
+    const run = (name: string, fields?: Record<string, unknown>) =>
+      handle(event(name, { transcript_path: transcript, ...fields }), { fetch: server.fetch });
+    await run("SessionStart");
+    await run("UserPromptSubmit", { prompt: "hi" });
+    const lines = assistant("m1", "claude-opus-5-5", 5).map((entry) => `${JSON.stringify(entry)}\n`).join("");
+    appendFileSync(transcript, lines.slice(0, 20));
+    await run("Stop", { last_assistant_message: "a" });
+    appendFileSync(transcript, lines.slice(20));
+    append(transcript, ...assistant("m2", "claude-opus-5-5", 7));
+    await run("Stop", { last_assistant_message: "b" });
+
+    const [first, second] = server.records().map((r) => r.outcome.value.output.usage ?? null);
+    expect(first).toBeNull();
+    expect(second.input_tokens).toBe(12);
+  });
+
+  it("retrieves lessons for a question in the current session", async () => {
+    const server = fakeServer();
+    expect(await lessons("How do we deploy?", { fetch: server.fetch })).toBe(NO_SESSION_ID);
+    vi.stubEnv("CLAUDE_CODE_SESSION_ID", "s1");
+    expect(await lessons("How do we deploy?", { fetch: server.fetch })).toBe(NO_SESSION);
+
+    await handle(event("SessionStart", { source: "startup" }), { fetch: server.fetch });
+    await handle(event("UserPromptSubmit", { prompt: "hi" }), { fetch: server.fetch });
+    vi.stubEnv("CLAUDE_CODE_SESSION_ID", "s1");
+    expect(await lessons("How do we deploy?", { fetch: server.fetch })).toBe("Run the tests first.");
+    const retrieval = server.requests.at(-1)!.body;
+    expect([retrieval.context, retrieval.turn_id]).toEqual(["How do we deploy?", "turn-1"]);
+
+    server.lost.lessons = null;
+    expect(await lessons("Anything?", { fetch: server.fetch })).toBe(NO_LESSONS);
+
+    // Sovara being slow is an error, not "no lessons".
+    server.lost.failingLessons = true;
+    server.lost.lessonStatus = 503;
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const slow = expect(lessons("Anything?", { fetch: server.fetch })).rejects.toBeInstanceOf(LessonsTimeout);
+      await vi.advanceTimersByTimeAsync(LESSONS_TIMEOUT_MS);
+      await slow;
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

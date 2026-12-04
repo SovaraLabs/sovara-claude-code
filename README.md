@@ -28,13 +28,39 @@ Bring your team's domain knowledge into Claude Code and review agent sessions to
 
    Restart Claude Code to activate the hooks.
 
-The project is the folder you start Claude Code in; set `SOVARA_PROJECT` to choose another.
+## Choosing the project
+
+Sessions are recorded to the Sovara project named after the Git repository
+(the name in its `origin` URL), so everyone working on a repository shares one
+project. Outside a repository, the project is named after the folder you start
+Claude Code in. Repositories with the same name share a project unless you choose one.
+
+To choose the project for everyone on the repository, commit it to the
+repository's `.claude/settings.json`:
+
+```json
+{
+  "env": {
+    "SOVARA_PROJECT": "Lending team"
+  }
+}
+```
+
+Use `.claude/settings.local.json` for a personal choice, or set `SOVARA_PROJECT`
+in your environment.
 
 ## Using your team's knowledge
 
 Store business rules and expert guidance as lessons in Sovara, including when
-they should apply. Relevant lessons are added to your prompts; recorded sessions
-let your team review how they were used.
+they should apply. Lessons that apply to a prompt are added to it automatically.
+When a task turns to a different question, Claude can look up lessons for it with:
+
+```sh
+sovara-claude-code lessons "How do we calculate adjusted EBITDA?"
+```
+
+Recorded sessions show each prompt, tool call and reply with the model, token
+usage and the lessons added to the prompt, so your team can review how they were used.
 
 If Sovara is unavailable, Claude Code continues running.
 

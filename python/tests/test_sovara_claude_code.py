@@ -1,12 +1,20 @@
 """A Claude Code session recorded through its hooks, against a fake exec server."""
 
 import json
+import subprocess
+import time
 
 import httpx
 import pytest
 
 from sovara_claude_code import _state, handle
-from sovara_claude_code._hooks import REQUEST_TIMEOUT_SECONDS
+from sovara_claude_code.__main__ import main
+from sovara_claude_code._hooks import (
+    LESSONS_TIMEOUT_SECONDS,
+    NO_LESSONS,
+    NO_SESSION,
+    NO_SESSION_ID,
+)
 
 TOKEN = "write-token-secret"
 HEALTH = {
@@ -25,8 +33,10 @@ class FakeExecServer:
         self.failing_turns = 0
         self.failing_status = 500
         self.failing_lessons = False
+        self.lesson_status = 500
         self.failing_opens = 0
         self.requests: list[tuple[str, dict]] = []
+        self.timeouts: dict[str, float] = {}
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         path = request.url.path
@@ -34,6 +44,7 @@ class FakeExecServer:
             return httpx.Response(200, json=HEALTH)
         body = json.loads(request.content or b"{}")
         self.requests.append((path, body))
+        self.timeouts[path.rsplit("/", 1)[-1]] = request.extensions["timeout"]["read"]
         if path == "/exec/traces" and self.failing_opens:
             self.failing_opens -= 1
             return httpx.Response(500, json={"error": "internal_error", "message": "x"})
@@ -59,7 +70,7 @@ class FakeExecServer:
                 )
             return httpx.Response(200, json={"turn_id": "turn-1", "recording_id": "rec-1"})
         if path.endswith("/lesson-retrievals") and self.failing_lessons:
-            return httpx.Response(500, json={"error": "internal_error", "message": "x"})
+            return httpx.Response(self.lesson_status, json={"error": "x", "message": "x"})
         if path.endswith("/lesson-retrievals"):
             context = (
                 {"text": self.lessons, "retrieval_id": "retrieval-1"} if self.lessons else None
@@ -72,11 +83,15 @@ class FakeExecServer:
     def paths(self) -> list[str]:
         return [path.removeprefix("/exec/traces/trace-1") or path for path, _ in self.requests]
 
+    def records(self) -> list[dict]:
+        return [body for path, body in self.requests if path.endswith("/record")]
+
 
 @pytest.fixture
 def server(tmp_path, monkeypatch):
-    monkeypatch.setenv("CLAUDE_PLUGIN_DATA", str(tmp_path))
+    monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("SOVARA_EXEC_SERVER_URL", "http://exec.test")
+    monkeypatch.delenv("SOVARA_PROJECT", raising=False)
     fake = FakeExecServer()
     with httpx.Client(transport=httpx.MockTransport(fake)) as client:
         yield fake, client
@@ -86,10 +101,41 @@ def _event(name: str, **fields) -> dict:
     return {"hook_event_name": name, "session_id": "s1", "cwd": "/work/my-repo", **fields}
 
 
+def _assistant(message_id: str, model: str, text: str, input_tokens: int) -> list[dict]:
+    """Return the transcript lines of one response: Claude Code writes one per content block."""
+    usage = {
+        "input_tokens": input_tokens,
+        "output_tokens": 10,
+        "cache_read_input_tokens": 100,
+        "cache_creation_input_tokens": 1,
+    }
+    message = {"id": message_id, "model": model, "usage": usage}
+    return [
+        {"type": "assistant", "message": {**message, "content": [{"type": "thinking"}]}},
+        {"type": "assistant", "message": {**message, "content": [{"type": "text", "text": text}]}},
+    ]
+
+
+def _append(transcript, *entries: dict) -> None:
+    with transcript.open("a") as file:
+        file.writelines(json.dumps(entry) + "\n" for entry in entries)
+
+
 def test_a_session_is_recorded_with_lessons_tools_and_the_reply(server, tmp_path, caplog):
     fake, client = server
-    assert handle(_event("SessionStart", source="startup"), client) is None
-    output = handle(_event("UserPromptSubmit", prompt="Fix the build"), client)
+    transcript = tmp_path / "transcript.jsonl"
+    _append(transcript, *_assistant("old", "claude-old", "Earlier turn.", 999))
+    started = handle(_event("SessionStart", source="startup"), client)
+    output = handle(
+        _event("UserPromptSubmit", prompt="Fix the build", transcript_path=str(transcript)), client
+    )
+    _append(
+        transcript,
+        {"type": "user", "message": {"content": "Fix the build"}},
+        *_assistant("m1", "claude-opus-5-5", "Running make.", 5),
+        {"type": "assistant", "isSidechain": True, "message": {"id": "sub", "model": "x"}},
+        *_assistant("m2", "claude-opus-5-5", "Fixed it.", 7),
+    )
     handle(
         _event(
             "PostToolUse",
@@ -110,51 +156,120 @@ def test_a_session_is_recorded_with_lessons_tools_and_the_reply(server, tmp_path
         ),
         client,
     )
-    handle(_event("Stop", last_assistant_message="Fixed it."), client)
-    handle(_event("Stop", last_assistant_message="Also done."), client)
+    stop = _event("Stop", last_assistant_message="Fixed it.", transcript_path=str(transcript))
+    handle(stop, client)
+    _append(transcript, *_assistant("m3", "claude-opus-5-5", "Also done.", 3))
+    handle({**stop, "last_assistant_message": "Also done."}, client)
     handle(_event("SessionEnd", reason="other"), client)
 
+    context = json.loads(started or "")["hookSpecificOutput"]["additionalContext"]
+    assert "Sovara project: my-repo." in context and "sovara-claude-code lessons" in context
     assert json.loads(output or "")["hookSpecificOutput"]["additionalContext"] == (
         "Run the tests first."
     )
     assert fake.paths() == [
         "/exec/traces",
         "/turns",
+        "/exec/log-fields",
         "/lesson-retrievals",
         "/steps/record",
         "/steps/record",
         "/steps/record",
+        "/exec/log-fields",
         "/steps/record",
+        "/exec/log-fields",
         "/complete",
     ]
     opened = fake.requests[0][1]
     assert (opened["project_name"], opened["trace_id"]) == ("my-repo", "claude-code:s1")
-    tool, failed, reply, later = (body for path, body in fake.requests if path.endswith("/record"))
+    trace_io = [body["payload"] for path, body in fake.requests if path == "/exec/log-fields"]
+    assert [{k: v for k, v in p.items() if k != "trace_id"} for p in trace_io] == [
+        {"trace_input": "Fix the build"},
+        {"trace_output": "Fixed it."},
+        {"trace_output": "Also done."},
+    ]
+    tool, failed, reply, later = fake.records()
     assert tool["call"]["value"]["name"] == "Bash" and tool["turn_id"] == "turn-1"
     assert failed["outcome"]["value"]["status"] == "error"
     assert reply["call"]["value"]["kind"] == "llm"
-    assert reply["outcome"]["value"]["output"]["message"]["content"][0]["text"] == "Fixed it."
+    assert reply["call"]["value"]["model"] == "claude-opus-5-5"
+    output_value = reply["outcome"]["value"]["output"]
+    assert output_value["message"]["content"][0]["text"] == "Fixed it."
+    # Two responses, each written as two lines; the earlier turn and the subagent are left out.
+    assert output_value["usage"] == {
+        "input_tokens": 12,
+        "output_tokens": 20,
+        "cache_read_tokens": 200,
+        "cache_write_tokens": 2,
+    }
     execution = reply["execution"]["value"]
     assert execution["injected_retrieval_id"] == "retrieval-1"
     sent = [message["content"][0]["text"] for message in execution["input"]["messages"]]
     assert sent == ["Fix the build", "Run the tests first."]
-    # A retrieval belongs to one step; a later reply in the same turn records none.
+    # A retrieval belongs to one step; a later reply in the same turn records none and counts
+    # only the responses after the previous reply.
     assert later["execution"] is None
-    assert list(tmp_path.glob("*.json")) == []
+    assert later["outcome"]["value"]["output"]["usage"]["input_tokens"] == 3
+    assert list(_state.state_dir().glob("*.json")) == []
     assert TOKEN not in caplog.text
 
 
-def test_a_resumed_session_keeps_its_recording(server):
+def test_a_resumed_session_keeps_its_recording_and_its_context(server):
     fake, client = server
     handle(_event("SessionStart", source="startup"), client)
-    handle(_event("SessionStart", source="resume"), client)
+    resumed = handle(_event("SessionStart", source="compact"), client)
     assert fake.paths() == ["/exec/traces"]
+    assert "Sovara project: my-repo." in resumed
+
+
+def test_a_session_from_version_0_2_0_keeps_its_folder_project(server, tmp_path, monkeypatch):
+    fake, client = server
+    clone = tmp_path / "my-checkout"
+    subprocess.run(["git", "init", "-q", str(clone)], check=True)
+    remote = ["git", "-C", str(clone), "remote", "add", "origin", "git@x:acme/loan-calculator.git"]
+    subprocess.run(remote, check=True)
+    # Version 0.2.0 kept state, without a project, in Claude Code's plugin data directory.
+    plugin_data = tmp_path / "plugin-data"
+    plugin_data.mkdir()
+    (plugin_data / "s1.json").write_text(json.dumps({"session": "h", "turn": None, "prompt": None}))
+    monkeypatch.setenv("CLAUDE_PLUGIN_DATA", str(plugin_data))
+
+    started = handle({**_event("SessionStart", source="resume"), "cwd": str(clone)}, client)
+
+    assert "Sovara project: my-checkout." in started
+    assert _state.load("s1")["project"] == "my-checkout"
+    assert list(plugin_data.iterdir()) == []
+    assert fake.requests == []
+
+
+def test_only_the_first_prompt_becomes_the_trace_input(server):
+    fake, client = server
+    handle(_event("SessionStart", source="startup"), client)
+    handle(_event("UserPromptSubmit", prompt="first"), client)
+    handle(_event("UserPromptSubmit", prompt="second"), client)
+    assert fake.paths().count("/exec/log-fields") == 1
+
+
+def test_the_project_is_the_configured_one_else_the_repository(server, tmp_path, monkeypatch):
+    fake, client = server
+    clone = tmp_path / "my-checkout"
+    (clone / "src").mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", str(clone)], check=True)
+    git = ["git", "-C", str(clone), "remote", "add", "origin"]
+    subprocess.run([*git, "git@github.com:acme/loan-calculator.git"], check=True)
+
+    handle({**_event("SessionStart", source="startup"), "cwd": str(clone / "src")}, client)
+    monkeypatch.setenv("SOVARA_PROJECT", "Lending team")
+    handle({**_event("SessionStart"), "session_id": "s2", "cwd": str(clone)}, client)
+
+    opened = [body["project_name"] for path, body in fake.requests if path == "/exec/traces"]
+    assert opened == ["loan-calculator", "Lending team"]
 
 
 def test_state_is_private_and_failures_never_reach_claude_code(server, tmp_path, monkeypatch):
     fake, client = server
     handle(_event("SessionStart", source="startup"), client)
-    assert oct((tmp_path / "s1.json").stat().st_mode & 0o777) == "0o600"
+    assert oct((_state.state_dir() / "s1.json").stat().st_mode & 0o777) == "0o600"
 
     def down(request):
         raise httpx.ConnectError("down", request=request)
@@ -179,6 +294,7 @@ def test_a_recording_lost_by_the_server_is_reopened_at_the_next_prompt(server):
         "/turns",
         "/exec/traces",
         "/turns",
+        "/exec/log-fields",
         "/lesson-retrievals",
     ]
     assert fake.requests[2][1]["trace_id"] == "claude-code:s1"
@@ -203,9 +319,11 @@ def test_a_failed_lesson_retrieval_still_starts_the_turn(server):
     assert handle(_event("UserPromptSubmit", prompt="second"), client) is None
     handle(_event("Stop", last_assistant_message="Done."), client)
 
-    reply = fake.requests[-1][1]
+    reply = fake.records()[-1]
     assert reply["turn_id"] == "turn-1"
     assert reply["call"]["value"]["input"]["messages"][0]["content"][0]["text"] == "second"
+    # Without a transcript the model and usage stay unknown.
+    assert reply["call"]["value"].get("model") is None
     # The first turn's lessons were not added to this prompt.
     assert reply["execution"] is None
 
@@ -216,19 +334,95 @@ def test_a_session_that_could_not_start_is_recorded_from_the_next_prompt(server)
     handle(_event("SessionStart", source="startup"), client)
 
     assert handle(_event("UserPromptSubmit", prompt="hi"), client) is not None
-    assert fake.paths() == ["/exec/traces", "/exec/traces", "/turns", "/lesson-retrievals"]
+    assert fake.paths() == [
+        "/exec/traces",
+        "/exec/traces",
+        "/turns",
+        "/exec/log-fields",
+        "/lesson-retrievals",
+    ]
 
 
-def test_hooks_without_a_client_time_out_within_the_hook_limit(server, monkeypatch):
+@pytest.fixture
+def own_clients(server, monkeypatch):
+    """Route the clients the hooks and the SDK create themselves to the fake server."""
     fake, _ = server
-    timeouts = []
     real_client = httpx.Client
+    monkeypatch.setattr(
+        "sovara_claude_code._hooks.httpx.Client",
+        lambda **kwargs: real_client(transport=httpx.MockTransport(fake), **kwargs),
+    )
+    return fake
 
-    def client(**kwargs):
-        timeouts.append(kwargs["timeout"])
-        return real_client(transport=httpx.MockTransport(fake), **kwargs)
 
-    monkeypatch.setattr("sovara_claude_code._hooks.httpx.Client", client)
+def test_lesson_retrieval_gets_longer_than_recording_requests(own_clients):
+    fake = own_clients
     handle(_event("SessionStart", source="startup"))
     assert handle(_event("UserPromptSubmit", prompt="hi")) is not None
-    assert timeouts == [REQUEST_TIMEOUT_SECONDS] * 2
+
+    assert fake.timeouts["turns"] == 5.0  # the SDK's limit inside short_retries()
+    assert (
+        LESSONS_TIMEOUT_SECONDS - 1 < fake.timeouts["lesson-retrievals"] <= LESSONS_TIMEOUT_SECONDS
+    )
+
+
+def test_a_retried_lesson_retrieval_ends_at_the_lessons_timeout(own_clients, monkeypatch):
+    fake = own_clients
+    monkeypatch.setattr("sovara_claude_code._hooks.LESSONS_TIMEOUT_SECONDS", 1.0)
+    handle(_event("SessionStart", source="startup"))
+    fake.failing_lessons, fake.lesson_status = True, 503  # retried by the SDK
+
+    started = time.monotonic()
+    assert handle(_event("UserPromptSubmit", prompt="hi")) is None
+    assert time.monotonic() - started < 3
+    assert fake.paths().count("/lesson-retrievals") > 1
+
+
+def test_a_reply_being_written_counts_toward_the_next_reply(server, tmp_path):
+    fake, client = server
+    transcript = tmp_path / "transcript.jsonl"
+    transcript.touch()
+    handle(_event("SessionStart", source="startup"), client)
+    handle(_event("UserPromptSubmit", prompt="hi", transcript_path=str(transcript)), client)
+    line = "".join(
+        json.dumps(entry) + "\n" for entry in _assistant("m1", "claude-opus-5-5", "a", 5)
+    )
+    with transcript.open("a") as file:
+        file.write(line[:20])
+    stop = _event("Stop", last_assistant_message="a", transcript_path=str(transcript))
+    handle(stop, client)
+    with transcript.open("a") as file:
+        file.write(line[20:])
+    _append(transcript, *_assistant("m2", "claude-opus-5-5", "b", 7))
+    handle({**stop, "last_assistant_message": "b"}, client)
+
+    first, second = (r["outcome"]["value"]["output"].get("usage") for r in fake.records())
+    assert first is None
+    assert second["input_tokens"] == 12
+
+
+def test_the_lessons_command_retrieves_in_the_current_session(
+    server, own_clients, monkeypatch, capsys
+):
+    fake, client = server
+    monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
+    assert main(["lessons", "How", "do", "we", "deploy?"]) == 0
+    assert capsys.readouterr().out.strip() == NO_SESSION_ID
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "s1")
+    assert main(["lessons", "How", "do", "we", "deploy?"]) == 0
+    assert capsys.readouterr().out.strip() == NO_SESSION
+
+    handle(_event("SessionStart", source="startup"), client)
+    handle(_event("UserPromptSubmit", prompt="hi"), client)
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "s1")
+    assert main(["lessons", "How", "do", "we", "deploy?"]) == 0
+    assert capsys.readouterr().out.strip() == "Run the tests first."
+    retrieval = fake.requests[-1][1]
+    assert (retrieval["context"], retrieval["turn_id"]) == ("How do we deploy?", "turn-1")
+
+    fake.lessons = None
+    assert main(["lessons", "Anything?"]) == 0
+    assert capsys.readouterr().out.strip() == NO_LESSONS
+    fake.failing_lessons = True
+    assert main(["lessons", "Anything?"]) == 1
+    assert main(["lessons"]) == 1

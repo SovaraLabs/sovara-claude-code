@@ -2,7 +2,8 @@
 
 Hooks run as separate processes, so the session's recording is shared through a handle
 (``sovara.open_recording``) kept in the session's state file. A hook never blocks Claude Code:
-failures are swallowed and requests retry only briefly.
+failures are swallowed, and recording requests run inside short_retries(), which gives each up
+after 5 s. Lesson retrieval asks the organization's helper model and gets longer.
 """
 
 from __future__ import annotations
@@ -11,6 +12,8 @@ import contextlib
 import json
 import logging
 import os
+import subprocess
+import time
 from pathlib import Path
 from typing import Any
 
@@ -29,21 +32,40 @@ from sovara import (
     SuccessOutcome,
     TextBlock,
     ToolCall,
+    Usage,
 )
-from sovara.integration import flush_recordings, json_value, short_retries
+from sovara.integration import flush_recordings, json_value, log_trace_io, short_retries
 from sovara_claude_code import _state
 
 logger = logging.getLogger("sovara_claude_code")
 
-# Per-request timeout, so a hook's usual three requests fit in the 15 s Claude Code allows
-# it (hooks/hooks.json).
-REQUEST_TIMEOUT_SECONDS = 4.0
+# Lesson retrieval, retries included, ends this long after the hook starts. A retry's backoff (at
+# most 8 s) can begin just before, which still fits, with process start-up, in the 30 s Claude
+# Code gives UserPromptSubmit (hooks/hooks.json).
+LESSONS_TIMEOUT_SECONDS = 18.0
 # How long a hook waits, before exiting, for reports the SDK sends in the background.
-FLUSH_SECONDS = REQUEST_TIMEOUT_SECONDS
+FLUSH_SECONDS = 5.0
+
+# Added to the context at session start, so Claude relies on the lessons the hooks add instead
+# of searching for them.
+SESSION_CONTEXT = (
+    "Sovara project: {project}. Sovara adds the lessons that apply to each prompt to the "
+    "context automatically. To look up lessons for a different question during the task, run "
+    '`sovara-claude-code lessons "<question>"` once instead of searching with the sovara CLI.'
+)
+NO_SESSION = "Sovara is not recording this Claude Code session, so no lessons are available."
+NO_SESSION_ID = (
+    "Claude Code did not pass the session ID (CLAUDE_CODE_SESSION_ID); update Claude Code."
+)
+NO_LESSONS = "No Sovara lessons apply to this question."
 
 # Errors meaning the recording no longer exists. A write token the server no longer knows
 # is a SovaraConfigError with HTTP 403.
 _LOST_RECORDING = {"recording_inactive", "not_found"}
+
+
+class LessonsTimeout(Exception):
+    """Lesson retrieval did not finish in time."""
 
 
 def _recording_lost(exc: Exception) -> bool:
@@ -52,73 +74,235 @@ def _recording_lost(exc: Exception) -> bool:
     return isinstance(exc, sovara.RecordingError) and exc.code in _LOST_RECORDING
 
 
-def _project_name(event: dict[str, Any]) -> str:
+def _git(cwd: str, *args: str) -> str:
+    try:
+        result = subprocess.run(
+            ["git", "-C", cwd, *args], capture_output=True, text=True, timeout=2, check=False
+        )
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return result.stdout.strip()
+
+
+def _repository_name(cwd: str) -> str:
+    """Return the name of the Git repository at cwd: its origin's, else its root folder's.
+
+    The origin's name is the same for everyone who clones it, whatever folder or worktree
+    they work in.
+    """
+    remote = _git(cwd, "config", "--get", "remote.origin.url").rstrip("/")
+    name = remote.rsplit("/", 1)[-1].rsplit(":", 1)[-1].removesuffix(".git")
+    return name or Path(_git(cwd, "rev-parse", "--show-toplevel")).name
+
+
+def _cwd(event: dict[str, Any]) -> str:
+    return str(event.get("cwd") or os.getcwd())
+
+
+def _folder_project(event: dict[str, Any]) -> str:
+    """Return SOVARA_PROJECT, else the working folder's name: version 0.2.0's project."""
     configured = os.environ.get("SOVARA_PROJECT", "").strip()
-    return configured or Path(str(event.get("cwd") or os.getcwd())).name or "claude-code"
+    return configured or Path(_cwd(event)).name or "claude-code"
+
+
+def project_name(event: dict[str, Any]) -> str:
+    """Return SOVARA_PROJECT, else the Git repository's name, else the working folder's."""
+    configured = os.environ.get("SOVARA_PROJECT", "").strip()
+    return configured or _repository_name(_cwd(event)) or _folder_project(event)
 
 
 def _text_message(role: str, text: str) -> Message:
     return Message(role=role, content=(TextBlock(text=text),))  # type: ignore[arg-type]
 
 
-def _open(event: dict[str, Any], http_client: httpx.Client | None) -> str:
-    """Open a recording of the session's trace; the same session always gets the same trace."""
-    return sovara.open_recording(
-        project_name=_project_name(event),
-        name="Claude Code session",
-        trace_id=f"claude-code:{event['session_id']}",
-        agent_token=os.environ.get("SOVARA_AGENT_TOKEN") or None,
-        http_client=http_client,
+def _context(event_name: str, text: str) -> str:
+    return json.dumps(
+        {"hookSpecificOutput": {"hookEventName": event_name, "additionalContext": text}}
     )
 
 
-def session_start(event: dict[str, Any], http_client: httpx.Client | None = None) -> str | None:
-    """Open the session's recording, or keep it on resume, clear and compact."""
-    session_id = event["session_id"]
-    _state.prune()
-    if _state.load(session_id) is not None:
+def _transcript_size(event: dict[str, Any]) -> int:
+    try:
+        return os.path.getsize(str(event.get("transcript_path") or ""))
+    except OSError:
+        return 0
+
+
+def _model_responses(event: dict[str, Any], offset: int) -> tuple[list[dict[str, Any]], int]:
+    """Return the main agent's model responses in the transcript's complete lines after offset.
+
+    Claude Code writes each content block of a response as its own line, repeating the
+    response's ID, model and usage, so responses are keyed by ID to count each once.
+
+    Returns:
+        The responses, and the offset after the last complete line, where the next reply's
+        responses start.
+    """
+    try:
+        with open(str(event.get("transcript_path") or ""), "rb") as transcript:
+            transcript.seek(offset)
+            data = transcript.read()
+    except OSError:
+        return [], offset
+    # A line still being written belongs to the next reply.
+    complete = data[: data.rfind(b"\n") + 1]
+    responses: dict[str, dict[str, Any]] = {}
+    for line in complete.splitlines():
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(entry, dict) or entry.get("type") != "assistant":
+            continue
+        message = entry.get("message")
+        if not entry.get("isSidechain") and isinstance(message, dict) and message.get("id"):
+            responses[str(message["id"])] = message
+    return list(responses.values()), offset + len(complete)
+
+
+def _model(responses: list[dict[str, Any]]) -> str | None:
+    # Messages Claude Code writes itself, such as API errors, carry the model "<synthetic>".
+    models = [r.get("model") for r in responses if r.get("model") not in (None, "<synthetic>")]
+    return str(models[-1]) if models else None
+
+
+def _usage(responses: list[dict[str, Any]]) -> Usage | None:
+    """Return the token counts of the turn's model responses added together."""
+    usages = [r["usage"] for r in responses if isinstance(r.get("usage"), dict)]
+    if not usages:
         return None
-    _state.save(session_id, {"session": _open(event, http_client), "turn": None, "prompt": None})
-    return None
+
+    def total(field: str) -> int:
+        return sum(int(usage.get(field) or 0) for usage in usages)
+
+    return Usage(
+        input_tokens=total("input_tokens"),
+        output_tokens=total("output_tokens"),
+        cache_read_tokens=total("cache_read_input_tokens"),
+        cache_write_tokens=total("cache_creation_input_tokens"),
+    )
 
 
-def _start_turn(session: str, prompt: str, http_client: httpx.Client | None) -> str | None:
-    with sovara.resume_recording(session, http_client=http_client):
+def _open(project: str, event: dict[str, Any], http_client: httpx.Client | None) -> str:
+    """Open a recording of the session's trace; the same session always gets the same trace."""
+    with short_retries():
+        return sovara.open_recording(
+            project_name=project,
+            name="Claude Code session",
+            trace_id=f"claude-code:{event['session_id']}",
+            agent_token=os.environ.get("SOVARA_AGENT_TOKEN") or None,
+            http_client=http_client,
+        )
+
+
+def _load(event: dict[str, Any]) -> dict[str, Any] | None:
+    """Return the session's state, saving the project of state written by version 0.2.0.
+
+    That version named the project after the working folder; the open recording lives there.
+    """
+    state = _state.load(event["session_id"])
+    if state is not None and "project" not in state:
+        state = {**state, "project": _folder_project(event)}
+        _state.save(event["session_id"], state)
+    return state
+
+
+def _new_state(event: dict[str, Any], http_client: httpx.Client | None) -> dict[str, Any]:
+    """Open the session's recording and return its state; the project is kept for the session."""
+    project = project_name(event)
+    session = _open(project, event, http_client)
+    state = {"session": session, "project": project, "turn": None, "prompt": None}
+    _state.save(event["session_id"], state)
+    return state
+
+
+def session_start(event: dict[str, Any], http_client: httpx.Client | None = None) -> str | None:
+    """Open the session's recording, or keep it on resume, clear and compact.
+
+    Returns context telling Claude where its lessons come from; compaction drops it, so
+    every SessionStart adds it again.
+    """
+    _state.prune()
+    state = _load(event) or _new_state(event, http_client)
+    return _context("SessionStart", SESSION_CONTEXT.format(project=state["project"]))
+
+
+def _start_turn(
+    session: str, prompt: str, first: bool, http_client: httpx.Client | None
+) -> str | None:
+    with short_retries(), sovara.resume_recording(session, http_client=http_client):
         sovara.start_turn(turn_input=prompt)
+        if first:
+            # The session's first prompt is the trace input shown in the trace list.
+            log_trace_io("input", prompt)
         return sovara.export_recording()
 
 
-def _lessons(handle: str, prompt: str, http_client: httpx.Client | None) -> LessonContext | None:
-    with sovara.resume_recording(handle, http_client=http_client):
-        return sovara.retrieve_lessons(prompt)
+@contextlib.contextmanager
+def _lessons_client(http_client: httpx.Client | None, deadline: float):
+    """Yield the caller's client, else one whose requests all end by deadline (monotonic).
+
+    The SDK retries a timed-out retrieval, so a timeout per request could keep the prompt
+    waiting until Claude Code stops the hook.
+    """
+    if http_client is not None:
+        yield http_client
+        return
+
+    def limit(request: httpx.Request) -> None:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise LessonsTimeout
+        request.extensions["timeout"] = httpx.Timeout(remaining).as_dict()
+
+    with httpx.Client(event_hooks={"request": [limit]}) as client:
+        yield client
+
+
+def _retrieve(
+    handle: str, context: str, http_client: httpx.Client | None, deadline: float
+) -> LessonContext | None:
+    """Retrieve lessons in the handle's recording, giving up at deadline (monotonic).
+
+    Raises:
+        LessonsTimeout: Retrieval did not finish in time.
+    """
+    with (
+        _lessons_client(http_client, deadline) as client,
+        sovara.resume_recording(handle, http_client=client),
+    ):
+        return sovara.retrieve_lessons(context)
 
 
 def user_prompt_submit(
     event: dict[str, Any], http_client: httpx.Client | None = None
 ) -> str | None:
-    """Start a turn for the prompt and return matching lessons as extra context."""
+    """Start a turn for the prompt and return the lessons that match it as extra context."""
+    deadline = time.monotonic() + LESSONS_TIMEOUT_SECONDS
     session_id = event["session_id"]
-    state = _state.load(session_id)
-    if state is None:
-        # SessionStart could not open the recording; the trace key is stable, so open it now.
-        state = {"session": _open(event, http_client), "turn": None, "prompt": None}
-        _state.save(session_id, state)
+    # SessionStart may not have opened the recording; the trace key is stable, so open it now.
+    state = _load(event) or _new_state(event, http_client)
     prompt = str(event.get("prompt") or "")
+    first = state["prompt"] is None
     try:
-        turn = _start_turn(state["session"], prompt, http_client)
+        turn = _start_turn(state["session"], prompt, first, http_client)
     except (sovara.RecordingError, sovara.SovaraConfigError) as exc:
         # Only a recording the exec server lost (e.g. after a restart) is reopened; a passing
         # failure must not open a second recording of the session.
         if not _recording_lost(exc):
             raise
-        state = {**state, "session": _open(event, http_client)}
-        turn = _start_turn(state["session"], prompt, http_client)
+        state = {**state, "session": _open(state["project"], event, http_client)}
+        turn = _start_turn(state["session"], prompt, first, http_client)
     # Saved before retrieving lessons, so later steps join this turn even if retrieval fails.
+    # The transcript offset marks where the next model responses start; after the first turn
+    # only stop() moves it, so a response written after a Stop counts toward the next reply.
     state = {**state, "turn": turn, "prompt": prompt, "lessons": None}
+    state.setdefault("transcript_offset", _transcript_size(event))
     _state.save(session_id, state)
     try:
-        lessons = _lessons(turn or state["session"], prompt, http_client) if prompt else None
-    except sovara.RecordingError:
+        handle = turn or state["session"]
+        lessons = _retrieve(handle, prompt, http_client, deadline) if prompt else None
+    except (sovara.RecordingError, LessonsTimeout):
         lessons = None
     if lessons is None:
         return None
@@ -127,14 +311,7 @@ def user_prompt_submit(
         session_id,
         {**state, "lessons": {"text": lessons.text, "retrieval_id": lessons.retrieval_id}},
     )
-    return json.dumps(
-        {
-            "hookSpecificOutput": {
-                "hookEventName": "UserPromptSubmit",
-                "additionalContext": lessons.text,
-            }
-        }
-    )
+    return _context("UserPromptSubmit", lessons.text)
 
 
 def _record(
@@ -142,11 +319,15 @@ def _record(
     call: Any,
     outcome: Any,
     http_client: httpx.Client | None,
+    *,
     execution: Execution | None = None,
+    trace_output: str | None = None,
 ) -> None:
     handle = state.get("turn") or state["session"]
-    with sovara.resume_recording(handle, http_client=http_client):
+    with short_retries(), sovara.resume_recording(handle, http_client=http_client):
         sovara.record_step(call, outcome, execution=execution)
+        if trace_output is not None:
+            log_trace_io("output", trace_output)
 
 
 def _tool_call(event: dict[str, Any]) -> ToolCall:
@@ -180,20 +361,26 @@ def post_tool_use_failure(
 
 
 def stop(event: dict[str, Any], http_client: httpx.Client | None = None) -> str | None:
-    """Record Claude's reply to the turn's prompt as a model step, with the lessons it received."""
+    """Record Claude's reply to the turn's prompt as a model step, with the lessons it received.
+
+    The model and token counts come from the turn's responses in the session transcript; the
+    reply becomes the trace output.
+    """
     session_id = event["session_id"]
-    state = _state.load(session_id)
+    state = _load(event)
     reply = str(event.get("last_assistant_message") or "")
     if state is None or not reply or event.get("stop_hook_active"):
         return None
     prompt = str(state.get("prompt") or "")
     messages = (_text_message("user", prompt),) if prompt else ()
+    responses, offset = _model_responses(event, int(state.get("transcript_offset") or 0))
     call = LlmCall(
         provider="anthropic",
+        model=_model(responses),
         input=ConversationInput(messages=messages),
         metadata={"source": "claude-code"},
     )
-    outcome = SuccessOutcome(output=ConversationOutput(message=_text_message("assistant", reply)))
+    output = ConversationOutput(message=_text_message("assistant", reply), usage=_usage(responses))
     lessons = state.get("lessons")
     # Claude Code added the lessons to the prompt. Reporting them as a user message after it, as
     # the SDK expects, ties the retrieval to this step.
@@ -205,10 +392,16 @@ def stop(event: dict[str, Any], http_client: httpx.Client | None = None) -> str 
         if lessons
         else None
     )
-    _record(state, call, outcome, http_client, execution)
-    if lessons:
-        # A retrieval belongs to one step.
-        _state.save(session_id, {**state, "lessons": None})
+    _record(
+        state,
+        call,
+        SuccessOutcome(output=output),
+        http_client,
+        execution=execution,
+        trace_output=reply,
+    )
+    # A retrieval belongs to one step, and a later reply in the turn counts only new responses.
+    _state.save(session_id, {**state, "lessons": None, "transcript_offset": offset})
     return None
 
 
@@ -219,7 +412,8 @@ def session_end(event: dict[str, Any], http_client: httpx.Client | None = None) 
     if state is None:
         return None
     try:
-        sovara.close_recording(state["session"], http_client=http_client)
+        with short_retries():
+            sovara.close_recording(state["session"], http_client=http_client)
     finally:
         _state.delete(session_id)
     return None
@@ -244,13 +438,10 @@ def handle(event: dict[str, Any], http_client: httpx.Client | None = None) -> st
     if handler is None or not event.get("session_id"):
         return None
     try:
-        with short_retries(), contextlib.ExitStack() as stack:
-            if http_client is None:
-                http_client = stack.enter_context(httpx.Client(timeout=REQUEST_TIMEOUT_SECONDS))
-            output = handler(event, http_client)
-            # Reports queued in the background use http_client, which closes on return.
-            flush_recordings(FLUSH_SECONDS)
-            return output
+        output = handler(event, http_client)
+        # The hook process exits right after; let reports queued in the background finish.
+        flush_recordings(FLUSH_SECONDS)
+        return output
     except Exception as exc:
         logger.warning(
             "Sovara Claude Code hook failed event=%s error_type=%s",
@@ -258,3 +449,24 @@ def handle(event: dict[str, Any], http_client: httpx.Client | None = None) -> st
             type(exc).__name__,
         )
         return None
+
+
+def lessons(question: str, http_client: httpx.Client | None = None) -> str:
+    """Return the lessons for a question, retrieved in the calling session's recording.
+
+    Claude Code passes the session ID to the commands Claude runs in CLAUDE_CODE_SESSION_ID.
+
+    Raises:
+        SovaraConfigError: The server rejected the request.
+        RecordingError: The server did not answer.
+        LessonsTimeout: Retrieval took longer than LESSONS_TIMEOUT_SECONDS.
+    """
+    deadline = time.monotonic() + LESSONS_TIMEOUT_SECONDS
+    session_id = os.environ.get("CLAUDE_CODE_SESSION_ID", "").strip()
+    if not session_id:
+        return NO_SESSION_ID
+    state = _state.load(session_id)
+    if state is None:
+        return NO_SESSION
+    found = _retrieve(state.get("turn") or state["session"], question, http_client, deadline)
+    return found.text if found else NO_LESSONS

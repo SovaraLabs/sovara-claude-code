@@ -1,30 +1,39 @@
 /**
  * Per-session state shared by the hook processes of one Claude Code session.
  *
- * Each session has one JSON file holding its recording handles, which carry a write token, and the
- * current turn's prompt and lessons: the file is private (0600), written atomically, and never
- * logged. The format is shared with the Python integration (`sovara-claude-code`).
+ * Each session has one JSON file holding its project, its recording handles, which carry a write
+ * token, and the current turn's prompt, lessons and transcript offset: the file is private (0600),
+ * written atomically, and never logged. The format is shared with the Python integration
+ * (`sovara-claude-code`).
  */
-import { mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 
 export type SessionState = {
   session: string;
+  /** The Sovara project the session records to; absent in state written by older versions. */
+  project?: string;
   turn: string | null;
   prompt: string | null;
   /** Lessons added to the current turn's prompt, recorded with its model step. */
   lessons?: { text: string; retrieval_id: string } | null;
+  /** Transcript size when the turn's model responses started; later responses belong to it. */
+  transcript_offset?: number;
 };
 
 /** A session whose SessionEnd never ran (a crash) is forgotten after this long. */
 const STALE_AFTER_MS = 7 * 24 * 3600 * 1000;
 const SAFE_ID = /^[A-Za-z0-9_-]{1,128}$/;
 
+/**
+ * The state directory, `~/.sovara/claude-code`. Not Claude Code's plugin data directory: Claude
+ * Code sets CLAUDE_PLUGIN_DATA only for hooks, and the `lessons` command Claude runs must find the
+ * same state.
+ */
 export function stateDir(): string {
-  const pluginData = process.env.CLAUDE_PLUGIN_DATA?.trim();
-  return pluginData || join(homedir(), ".sovara", "claude-code");
+  return join(homedir(), ".sovara", "claude-code");
 }
 
 function statePath(sessionId: string): string {
@@ -32,9 +41,25 @@ function statePath(sessionId: string): string {
   return join(stateDir(), `${sessionId}.json`);
 }
 
-export function load(sessionId: string): SessionState | null {
+/** Move state that version 0.2.0 kept in Claude Code's plugin data directory (hooks only). */
+function moveFromPluginData(path: string, sessionId: string): void {
+  const pluginData = process.env.CLAUDE_PLUGIN_DATA?.trim();
+  const old = pluginData ? join(pluginData, `${sessionId}.json`) : null;
+  if (!old || !existsSync(old) || existsSync(path)) return;
+  mkdirSync(stateDir(), { recursive: true, mode: 0o700 });
   try {
-    return JSON.parse(readFileSync(statePath(sessionId), "utf8")) as SessionState;
+    renameSync(old, path);
+  } catch {
+    copyFileSync(old, path);
+    rmSync(old, { force: true });
+  }
+}
+
+export function load(sessionId: string): SessionState | null {
+  const path = statePath(sessionId);
+  moveFromPluginData(path, sessionId);
+  try {
+    return JSON.parse(readFileSync(path, "utf8")) as SessionState;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
     throw error;
