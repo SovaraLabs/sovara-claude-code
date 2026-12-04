@@ -89,7 +89,7 @@ class FakeExecServer:
 
 @pytest.fixture
 def server(tmp_path, monkeypatch):
-    monkeypatch.setenv("CLAUDE_PLUGIN_DATA", str(tmp_path))
+    monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("SOVARA_EXEC_SERVER_URL", "http://exec.test")
     monkeypatch.delenv("SOVARA_PROJECT", raising=False)
     fake = FakeExecServer()
@@ -210,7 +210,7 @@ def test_a_session_is_recorded_with_lessons_tools_and_the_reply(server, tmp_path
     # only the responses after the previous reply.
     assert later["execution"] is None
     assert later["outcome"]["value"]["output"]["usage"]["input_tokens"] == 3
-    assert list(tmp_path.glob("*.json")) == []
+    assert list(_state.state_dir().glob("*.json")) == []
     assert TOKEN not in caplog.text
 
 
@@ -265,7 +265,7 @@ def test_the_project_is_the_configured_one_else_the_repository(server, tmp_path,
 def test_state_is_private_and_failures_never_reach_claude_code(server, tmp_path, monkeypatch):
     fake, client = server
     handle(_event("SessionStart", source="startup"), client)
-    assert oct((tmp_path / "s1.json").stat().st_mode & 0o777) == "0o600"
+    assert oct((_state.state_dir() / "s1.json").stat().st_mode & 0o777) == "0o600"
 
     def down(request):
         raise httpx.ConnectError("down", request=request)

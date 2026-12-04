@@ -34,6 +34,8 @@ import { load, prune, remove, save, type SessionState } from "./state.js";
 export type HookEvent = { hook_event_name?: string; session_id?: string; [field: string]: unknown };
 type Options = { fetch?: typeof globalThis.fetch };
 type SessionEvent = HookEvent & { session_id: string };
+/** Session state with its project, which state written by version 0.2.0 lacks until loaded. */
+type ProjectState = SessionState & { project: string };
 type Handler = (event: SessionEvent, options: Options) => Promise<string | null>;
 
 /**
@@ -82,12 +84,17 @@ function repositoryName(cwd: string): string {
   return name || basename(git(cwd, "rev-parse", "--show-toplevel"));
 }
 
+const cwdOf = (event: HookEvent) => String(event.cwd ?? process.cwd());
+
+/** SOVARA_PROJECT, else the working folder's name: version 0.2.0's project. */
+function folderProject(event: HookEvent): string {
+  return process.env.SOVARA_PROJECT?.trim() || basename(cwdOf(event)) || "claude-code";
+}
+
 /** SOVARA_PROJECT, else the Git repository's name, else the working folder's. */
 export function projectName(event: HookEvent): string {
-  const configured = process.env.SOVARA_PROJECT?.trim();
-  if (configured) return configured;
-  const cwd = String(event.cwd ?? process.cwd());
-  return repositoryName(cwd) || basename(cwd) || "claude-code";
+  if (process.env.SOVARA_PROJECT?.trim()) return folderProject(event);
+  return repositoryName(cwdOf(event)) || folderProject(event);
 }
 
 function textMessage(role: "user" | "assistant", text: string): Message {
@@ -176,17 +183,17 @@ function open(project: string, event: SessionEvent, options: Options): Promise<s
  * The session's state, saving the project of state written by version 0.2.0, which named the
  * project after the working folder; the open recording lives there.
  */
-function loadState(event: SessionEvent): (SessionState & { project: string }) | null {
+function loadState(event: SessionEvent): ProjectState | null {
   const state = load(event.session_id);
-  if (!state || state.project) return state as (SessionState & { project: string }) | null;
-  const project = process.env.SOVARA_PROJECT?.trim() || basename(String(event.cwd ?? process.cwd())) || "claude-code";
-  const upgraded = { ...state, project };
+  if (!state) return null;
+  if (state.project) return { ...state, project: state.project };
+  const upgraded = { ...state, project: folderProject(event) };
   save(event.session_id, upgraded);
   return upgraded;
 }
 
 /** Open the session's recording and save its state; the project is kept for the session. */
-async function newState(event: SessionEvent, options: Options): Promise<SessionState & { project: string }> {
+async function newState(event: SessionEvent, options: Options): Promise<ProjectState> {
   const project = projectName(event);
   const state = { session: await open(project, event, options), project, turn: null, prompt: null };
   save(event.session_id, state);
@@ -220,7 +227,7 @@ async function sessionStart(event: SessionEvent, options: Options) {
 }
 
 function beginTurn(
-  state: SessionState & { project: string }, prompt: string, first: boolean, options: Options,
+  state: ProjectState, prompt: string, first: boolean, options: Options,
 ): Promise<string | null> {
   return withShortRetries(() => resumeRecording(state.session, async () => {
     await startTurn(prompt);
@@ -273,7 +280,7 @@ async function userPromptSubmit(event: SessionEvent, options: Options) {
   // The transcript offset marks where the turn's model responses start (see stop()).
   // The transcript offset marks where the next model responses start; after the first turn only
   // stop() moves it, so a response written after a Stop counts toward the next reply.
-  const saved = { transcript_offset: transcriptSize(event), ...state, turn, prompt, lessons: null };
+  const saved = { ...state, turn, prompt, lessons: null, transcript_offset: state.transcript_offset ?? transcriptSize(event) };
   save(event.session_id, saved);
   let lessons = null;
   if (prompt) {
@@ -289,13 +296,13 @@ async function userPromptSubmit(event: SessionEvent, options: Options) {
   return context("UserPromptSubmit", lessons.text);
 }
 
-type Reply = { execution?: Execution; traceOutput: string };
-
 /** Record a step; for a reply, also set the trace output to it. */
-async function record(state: SessionState, call: Call, outcome: Outcome, options: Options, reply?: Reply) {
+async function record(
+  state: ProjectState, call: Call, outcome: Outcome, options: Options, execution?: Execution, traceOutput?: string,
+) {
   await withShortRetries(() => resumeRecording(state.turn ?? state.session, async () => {
-    await recordStep(call, outcome, { execution: reply?.execution });
-    if (reply && state.project) await logTraceIo(state.project, "traceOutput", reply.traceOutput, options);
+    await recordStep(call, outcome, { execution });
+    if (traceOutput !== undefined) await logTraceIo(state.project, "traceOutput", traceOutput, options);
   }, { fetch: options.fetch }));
 }
 
@@ -311,13 +318,13 @@ function toolCall(event: HookEvent): Call {
 }
 
 async function postToolUse(event: SessionEvent, options: Options) {
-  const state = load(event.session_id);
+  const state = loadState(event);
   if (state) await record(state, toolCall(event), { status: "success", output: jsonValue(event.tool_response) }, options);
   return null;
 }
 
 async function postToolUseFailure(event: SessionEvent, options: Options) {
-  const state = load(event.session_id);
+  const state = loadState(event);
   const outcome: Outcome = { status: "error", error: { type: "ToolError", message: String(event.error ?? "") } };
   if (state) await record(state, toolCall(event), outcome, options);
   return null;
@@ -354,7 +361,7 @@ async function stop(event: SessionEvent, options: Options) {
     status: "success",
     output: { message: textMessage("assistant", reply), usage: usage(responses) },
   };
-  await record(state, call, outcome, options, { execution, traceOutput: reply });
+  await record(state, call, outcome, options, execution, reply);
   // A retrieval belongs to one step, and a later reply in the turn counts only new responses.
   save(event.session_id, { ...state, lessons: null, transcript_offset: end });
   return null;

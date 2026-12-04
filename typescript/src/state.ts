@@ -27,9 +27,13 @@ export type SessionState = {
 const STALE_AFTER_MS = 7 * 24 * 3600 * 1000;
 const SAFE_ID = /^[A-Za-z0-9_-]{1,128}$/;
 
+/**
+ * The state directory, `~/.sovara/claude-code`. Not Claude Code's plugin data directory: Claude
+ * Code sets CLAUDE_PLUGIN_DATA only for hooks, and the `lessons` command Claude runs must find the
+ * same state.
+ */
 export function stateDir(): string {
-  const pluginData = process.env.CLAUDE_PLUGIN_DATA?.trim();
-  return pluginData || join(homedir(), ".sovara", "claude-code");
+  return join(homedir(), ".sovara", "claude-code");
 }
 
 function statePath(sessionId: string): string {

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { handle, LESSONS_TIMEOUT_MS, lessons, LessonsTimeout, NO_LESSONS, NO_SESSION, NO_SESSION_ID } from "../src/hooks.js";
-import { load, save } from "../src/state.js";
+import { load, save, stateDir } from "../src/state.js";
 
 const TOKEN = "write-token-secret";
 const HEALTH = {
@@ -81,7 +81,7 @@ function append(path: string, ...entries: object[]) {
 let dir: string;
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), "sovara-claude-code-"));
-  vi.stubEnv("CLAUDE_PLUGIN_DATA", dir);
+  vi.stubEnv("HOME", dir);
   vi.stubEnv("SOVARA_EXEC_SERVER_URL", "http://exec.test");
   vi.stubEnv("SOVARA_PROJECT", "");
   vi.stubEnv("CLAUDE_CODE_SESSION_ID", "");
@@ -142,7 +142,7 @@ describe("Claude Code hooks", () => {
     // only the responses after the previous reply.
     expect(later.execution ?? null).toBeNull();
     expect(later.outcome.value.output.usage.input_tokens).toBe(3);
-    expect(readdirSync(dir).filter((n) => n.endsWith(".json"))).toEqual([]);
+    expect(readdirSync(stateDir()).filter((n) => n.endsWith(".json"))).toEqual([]);
     expect(JSON.stringify(errors.mock.calls)).not.toContain(TOKEN);
   });
 
@@ -252,7 +252,7 @@ describe("Claude Code hooks", () => {
     const server = fakeServer();
     vi.spyOn(console, "error").mockImplementation(() => undefined);
     await handle(event("SessionStart", { source: "startup" }), { fetch: server.fetch });
-    expect(statSync(join(dir, "s1.json")).mode & 0o777).toBe(0o600);
+    expect(statSync(join(stateDir(), "s1.json")).mode & 0o777).toBe(0o600);
 
     const down = vi.fn(async () => {
       throw new TypeError("fetch failed");

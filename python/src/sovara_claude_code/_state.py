@@ -22,10 +22,11 @@ _SAFE_ID = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 
 
 def state_dir() -> Path:
-    """Return the state directory: the plugin's data directory, else ``~/.sovara/claude-code``."""
-    plugin_data = os.environ.get("CLAUDE_PLUGIN_DATA", "").strip()
-    if plugin_data:
-        return Path(plugin_data)
+    """Return the state directory, ``~/.sovara/claude-code``.
+
+    Not Claude Code's plugin data directory: Claude Code sets CLAUDE_PLUGIN_DATA only for hooks,
+    and the ``lessons`` command Claude runs must find the same state.
+    """
     return Path.home() / ".sovara" / "claude-code"
 
 

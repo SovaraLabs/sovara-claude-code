@@ -95,13 +95,21 @@ def _repository_name(cwd: str) -> str:
     return name or Path(_git(cwd, "rev-parse", "--show-toplevel")).name
 
 
+def _cwd(event: dict[str, Any]) -> str:
+    return str(event.get("cwd") or os.getcwd())
+
+
+def _folder_project(event: dict[str, Any]) -> str:
+    """Return SOVARA_PROJECT, else the working folder's name: version 0.2.0's project."""
+    configured = os.environ.get("SOVARA_PROJECT", "").strip()
+    return configured or Path(_cwd(event)).name or "claude-code"
+
+
 def project_name(event: dict[str, Any]) -> str:
     """Return SOVARA_PROJECT, else the Git repository's name, else the working folder's."""
-    configured = os.environ.get("SOVARA_PROJECT", "").strip()
-    if configured:
-        return configured
-    cwd = str(event.get("cwd") or os.getcwd())
-    return _repository_name(cwd) or Path(cwd).name or "claude-code"
+    if os.environ.get("SOVARA_PROJECT", "").strip():
+        return _folder_project(event)
+    return _repository_name(_cwd(event)) or _folder_project(event)
 
 
 def _text_message(role: str, text: str) -> Message:
@@ -195,9 +203,7 @@ def _load(event: dict[str, Any]) -> dict[str, Any] | None:
     """
     state = _state.load(event["session_id"])
     if state is not None and "project" not in state:
-        configured = os.environ.get("SOVARA_PROJECT", "").strip()
-        project = configured or Path(str(event.get("cwd") or os.getcwd())).name or "claude-code"
-        state = {**state, "project": project}
+        state = {**state, "project": _folder_project(event)}
         _state.save(event["session_id"], state)
     return state
 
@@ -291,13 +297,8 @@ def user_prompt_submit(
     # Saved before retrieving lessons, so later steps join this turn even if retrieval fails.
     # The transcript offset marks where the next model responses start; after the first turn
     # only stop() moves it, so a response written after a Stop counts toward the next reply.
-    state = {
-        "transcript_offset": _transcript_size(event),
-        **state,
-        "turn": turn,
-        "prompt": prompt,
-        "lessons": None,
-    }
+    state = {**state, "turn": turn, "prompt": prompt, "lessons": None}
+    state.setdefault("transcript_offset", _transcript_size(event))
     _state.save(session_id, state)
     try:
         handle = turn or state["session"]
@@ -367,7 +368,7 @@ def stop(event: dict[str, Any], http_client: httpx.Client | None = None) -> str 
     reply becomes the trace output.
     """
     session_id = event["session_id"]
-    state = _state.load(session_id)
+    state = _load(event)
     reply = str(event.get("last_assistant_message") or "")
     if state is None or not reply or event.get("stop_hook_active"):
         return None
