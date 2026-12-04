@@ -9,7 +9,12 @@ import pytest
 
 from sovara_claude_code import _state, handle
 from sovara_claude_code.__main__ import main
-from sovara_claude_code._hooks import LESSONS_TIMEOUT_SECONDS, NO_LESSONS, NO_SESSION
+from sovara_claude_code._hooks import (
+    LESSONS_TIMEOUT_SECONDS,
+    NO_LESSONS,
+    NO_SESSION,
+    NO_SESSION_ID,
+)
 
 TOKEN = "write-token-secret"
 HEALTH = {
@@ -217,6 +222,22 @@ def test_a_resumed_session_keeps_its_recording_and_its_context(server):
     assert "Sovara project: my-repo." in resumed
 
 
+def test_a_session_from_version_0_2_0_keeps_its_folder_project(server, tmp_path):
+    fake, client = server
+    clone = tmp_path / "my-checkout"
+    subprocess.run(["git", "init", "-q", str(clone)], check=True)
+    remote = ["git", "-C", str(clone), "remote", "add", "origin", "git@x:acme/loan-calculator.git"]
+    subprocess.run(remote, check=True)
+    # Version 0.2.0 saved no project; it recorded to the working folder's.
+    _state.save("s1", {"session": "handle", "turn": None, "prompt": None})
+
+    started = handle({**_event("SessionStart", source="resume"), "cwd": str(clone)}, client)
+
+    assert "Sovara project: my-checkout." in started
+    assert _state.load("s1")["project"] == "my-checkout"
+    assert fake.requests == []
+
+
 def test_only_the_first_prompt_becomes_the_trace_input(server):
     fake, client = server
     handle(_event("SessionStart", source="startup"), client)
@@ -379,6 +400,9 @@ def test_the_lessons_command_retrieves_in_the_current_session(
 ):
     fake, client = server
     monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
+    assert main(["lessons", "How", "do", "we", "deploy?"]) == 0
+    assert capsys.readouterr().out.strip() == NO_SESSION_ID
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "s1")
     assert main(["lessons", "How", "do", "we", "deploy?"]) == 0
     assert capsys.readouterr().out.strip() == NO_SESSION
 

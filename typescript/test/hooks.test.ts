@@ -3,8 +3,8 @@ import { appendFileSync, mkdirSync, mkdtempSync, readdirSync, statSync } from "n
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { handle, LESSONS_TIMEOUT_MS, lessons, LessonsTimeout, NO_LESSONS, NO_SESSION } from "../src/hooks.js";
-import { load } from "../src/state.js";
+import { handle, LESSONS_TIMEOUT_MS, lessons, LessonsTimeout, NO_LESSONS, NO_SESSION, NO_SESSION_ID } from "../src/hooks.js";
+import { load, save } from "../src/state.js";
 
 const TOKEN = "write-token-secret";
 const HEALTH = {
@@ -154,6 +154,21 @@ describe("Claude Code hooks", () => {
     expect(resumed).toContain("Sovara project: my-repo.");
   });
 
+  it("keeps a session from version 0.2.0 in its folder's project", async () => {
+    const server = fakeServer();
+    const clone = join(dir, "my-checkout");
+    execFileSync("git", ["init", "-q", clone]);
+    execFileSync("git", ["-C", clone, "remote", "add", "origin", "git@x:acme/loan-calculator.git"]);
+    // Version 0.2.0 saved no project; it recorded to the working folder's.
+    save("s1", { session: "handle", turn: null, prompt: null });
+
+    const started = await handle(event("SessionStart", { source: "resume", cwd: clone }), { fetch: server.fetch });
+
+    expect(started).toContain("Sovara project: my-checkout.");
+    expect(load("s1")!.project).toBe("my-checkout");
+    expect(server.requests).toEqual([]);
+  });
+
   it("makes only the first prompt the trace input", async () => {
     const server = fakeServer();
     await handle(event("SessionStart", { source: "startup" }), { fetch: server.fetch });
@@ -285,6 +300,8 @@ describe("Claude Code hooks", () => {
 
   it("retrieves lessons for a question in the current session", async () => {
     const server = fakeServer();
+    expect(await lessons("How do we deploy?", { fetch: server.fetch })).toBe(NO_SESSION_ID);
+    vi.stubEnv("CLAUDE_CODE_SESSION_ID", "s1");
     expect(await lessons("How do we deploy?", { fetch: server.fetch })).toBe(NO_SESSION);
 
     await handle(event("SessionStart", { source: "startup" }), { fetch: server.fetch });

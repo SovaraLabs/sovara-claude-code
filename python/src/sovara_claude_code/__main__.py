@@ -40,8 +40,9 @@ def main(argv: list[str] | None = None) -> int:
     args = sys.argv[1:] if argv is None else argv
     if args == ["hook"]:
         return _hook()
-    if args[:1] == ["lessons"] and " ".join(args[1:]).strip():
-        return _lessons(" ".join(args[1:]).strip())
+    question = " ".join(args[1:]).strip()
+    if args[:1] == ["lessons"] and question:
+        return _lessons(question)
     print(USAGE, file=sys.stderr)
     # Not 2: Claude Code treats a hook's exit code 2 as blocking.
     return 1

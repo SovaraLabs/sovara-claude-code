@@ -54,6 +54,9 @@ SESSION_CONTEXT = (
     '`sovara-claude-code lessons "<question>"` once instead of searching with the sovara CLI.'
 )
 NO_SESSION = "Sovara is not recording this Claude Code session, so no lessons are available."
+NO_SESSION_ID = (
+    "Claude Code did not pass the session ID (CLAUDE_CODE_SESSION_ID); update Claude Code."
+)
 NO_LESSONS = "No Sovara lessons apply to this question."
 
 # Errors meaning the recording no longer exists. A write token the server no longer knows
@@ -185,6 +188,20 @@ def _open(project: str, event: dict[str, Any], http_client: httpx.Client | None)
         )
 
 
+def _load(event: dict[str, Any]) -> dict[str, Any] | None:
+    """Return the session's state, saving the project of state written by version 0.2.0.
+
+    That version named the project after the working folder; the open recording lives there.
+    """
+    state = _state.load(event["session_id"])
+    if state is not None and "project" not in state:
+        configured = os.environ.get("SOVARA_PROJECT", "").strip()
+        project = configured or Path(str(event.get("cwd") or os.getcwd())).name or "claude-code"
+        state = {**state, "project": project}
+        _state.save(event["session_id"], state)
+    return state
+
+
 def _new_state(event: dict[str, Any], http_client: httpx.Client | None) -> dict[str, Any]:
     """Open the session's recording and return its state; the project is kept for the session."""
     project = project_name(event)
@@ -201,10 +218,8 @@ def session_start(event: dict[str, Any], http_client: httpx.Client | None = None
     every SessionStart adds it again.
     """
     _state.prune()
-    state = _state.load(event["session_id"]) or _new_state(event, http_client)
-    # State written by version 0.2.0 has no project.
-    project = state.get("project") or project_name(event)
-    return _context("SessionStart", SESSION_CONTEXT.format(project=project))
+    state = _load(event) or _new_state(event, http_client)
+    return _context("SessionStart", SESSION_CONTEXT.format(project=state["project"]))
 
 
 def _start_turn(
@@ -261,7 +276,7 @@ def user_prompt_submit(
     started = time.monotonic()
     session_id = event["session_id"]
     # SessionStart may not have opened the recording; the trace key is stable, so open it now.
-    state = _state.load(session_id) or _new_state(event, http_client)
+    state = _load(event) or _new_state(event, http_client)
     prompt = str(event.get("prompt") or "")
     first = state["prompt"] is None
     try:
@@ -271,17 +286,17 @@ def user_prompt_submit(
         # failure must not open a second recording of the session.
         if not _recording_lost(exc):
             raise
-        project = state.get("project") or project_name(event)
-        state = {**state, "session": _open(project, event, http_client)}
+        state = {**state, "session": _open(state["project"], event, http_client)}
         turn = _start_turn(state["session"], prompt, first, http_client)
     # Saved before retrieving lessons, so later steps join this turn even if retrieval fails.
-    # The transcript offset marks where the turn's model responses start (see stop()).
+    # The transcript offset marks where the next model responses start; after the first turn
+    # only stop() moves it, so a response written after a Stop counts toward the next reply.
     state = {
+        "transcript_offset": _transcript_size(event),
         **state,
         "turn": turn,
         "prompt": prompt,
         "lessons": None,
-        "transcript_offset": _transcript_size(event),
     }
     _state.save(session_id, state)
     try:
@@ -448,7 +463,9 @@ def lessons(question: str, http_client: httpx.Client | None = None) -> str:
     """
     started = time.monotonic()
     session_id = os.environ.get("CLAUDE_CODE_SESSION_ID", "").strip()
-    state = _state.load(session_id) if session_id else None
+    if not session_id:
+        return NO_SESSION_ID
+    state = _state.load(session_id)
     if state is None:
         return NO_SESSION
     found = _retrieve(state.get("turn") or state["session"], question, http_client, started)

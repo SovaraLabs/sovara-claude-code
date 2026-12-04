@@ -62,7 +62,7 @@
           {
             "type": "command",
             "command": "sovara-claude-code hook",
-            "timeout": 5
+            "timeout": 10
           }
         ]
       }
