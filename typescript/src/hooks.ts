@@ -3,11 +3,11 @@
  *
  * Hooks run as separate processes, so the session's recording is shared through a handle
  * (`openRecording`) kept in the session's state file. A hook never blocks Claude Code: failures
- * are swallowed, and recording requests run inside withShortRetries() with REQUEST_TIMEOUT_MS
- * each. Lesson retrieval asks the organization's helper model and gets longer.
+ * are swallowed, and recording requests run inside withShortRetries(), which gives each up after
+ * 5 s. Lesson retrieval asks the organization's helper model and gets longer.
  */
 import { execFileSync } from "node:child_process";
-import { readFileSync, statSync } from "node:fs";
+import { closeSync, fstatSync, openSync, readSync, statSync } from "node:fs";
 import { basename } from "node:path";
 import {
   closeRecording,
@@ -36,15 +36,13 @@ type Options = { fetch?: typeof globalThis.fetch };
 type SessionEvent = HookEvent & { session_id: string };
 type Handler = (event: SessionEvent, options: Options) => Promise<string | null>;
 
-/** Per-request timeout of recording requests. */
-export const REQUEST_TIMEOUT_MS = 5_000;
 /**
- * Time for lesson retrieval, retries included; the plugin gives UserPromptSubmit 30 s
- * (hooks/hooks.json), which leaves room for starting the turn.
+ * Lesson retrieval, retries included, ends this long after the hook starts, which leaves room in
+ * the 30 s Claude Code gives UserPromptSubmit (hooks/hooks.json).
  */
 export const LESSONS_TIMEOUT_MS = 20_000;
 /** How long a hook waits, before exiting, for reports the SDK sends in the background. */
-const FLUSH_MS = REQUEST_TIMEOUT_MS;
+const FLUSH_MS = 5_000;
 
 /**
  * Added to the context at session start, so Claude relies on the lessons the hooks add instead
@@ -57,19 +55,14 @@ const sessionContext = (project: string) =>
 export const NO_SESSION = "Sovara is not recording this Claude Code session, so no lessons are available.";
 export const NO_LESSONS = "No Sovara lessons apply to this question.";
 
-/** Wrap `fetch` so each request is aborted after timeoutMs. */
-function withTimeout(fetcher: typeof globalThis.fetch | undefined, timeoutMs: number): typeof globalThis.fetch {
-  const base = fetcher ?? globalThis.fetch;
-  return (input, init) => {
-    const timeout = AbortSignal.timeout(timeoutMs);
-    const signal = init?.signal ? AbortSignal.any([init.signal, timeout]) : timeout;
-    return base(input, { ...init, signal });
-  };
+/** Lesson retrieval did not finish in time. */
+export class LessonsTimeout extends Error {
+  override name = "LessonsTimeout";
 }
 
-/** Run recording requests briefly: short retries and REQUEST_TIMEOUT_MS each. */
-function briefly<T>(options: Options, fn: (fetch: typeof globalThis.fetch) => Promise<T>): Promise<T> {
-  return withShortRetries(() => fn(withTimeout(options.fetch, REQUEST_TIMEOUT_MS)));
+/** Run recording requests with short retries; the SDK then gives each up after 5 s. */
+function briefly<T>(fn: () => Promise<T>): Promise<T> {
+  return withShortRetries(fn);
 }
 
 /** Errors meaning the recording no longer exists; an unknown write token is a 403 SovaraConfigError. */
@@ -128,7 +121,13 @@ type ModelResponse = { id: string; model?: unknown; usage?: Record<string, unkno
 function modelResponses(event: HookEvent, offset: number): { responses: ModelResponse[]; end: number } {
   let data: Buffer;
   try {
-    data = readFileSync(String(event.transcript_path ?? "")).subarray(offset);
+    const fd = openSync(String(event.transcript_path ?? ""), "r");
+    try {
+      data = Buffer.alloc(Math.max(fstatSync(fd).size - offset, 0));
+      readSync(fd, data, 0, data.length, offset);
+    } finally {
+      closeSync(fd);
+    }
   } catch {
     return { responses: [], end: offset };
   }
@@ -169,22 +168,16 @@ function usage(responses: ModelResponse[]): Usage | null {
 
 /** Open a recording of the session's trace; the same session always gets the same trace. */
 function open(project: string, event: SessionEvent, options: Options): Promise<string> {
-  return briefly(options, (fetch) => openRecording({
+  return briefly(() => openRecording({
     projectName: project,
     name: "Claude Code session",
     traceId: `claude-code:${event.session_id}`,
-    fetch,
+    fetch: options.fetch,
   }));
 }
 
-/** The session's state; state from older versions gets the project it would use. */
-function loadState(event: SessionEvent): (SessionState & { project: string }) | null {
-  const state = load(event.session_id);
-  return state && { ...state, project: state.project ?? projectName(event) };
-}
-
 /** Open the session's recording and save its state; the project is kept for the session. */
-async function newState(event: SessionEvent, options: Options): Promise<SessionState & { project: string }> {
+async function newState(event: SessionEvent, options: Options): Promise<SessionState> {
   const project = projectName(event);
   const state = { session: await open(project, event, options), project, turn: null, prompt: null };
   save(event.session_id, state);
@@ -196,13 +189,11 @@ async function newState(event: SessionEvent, options: Options): Promise<SessionS
  * SDK's integration module has no helper for it, so this uses SovaraClient.log() with the
  * signed-in credential.
  */
-async function logTraceIo(
-  project: string, field: "traceInput" | "traceOutput", text: string, fetch: typeof globalThis.fetch,
-) {
+async function logTraceIo(project: string, field: "traceInput" | "traceOutput", text: string, options: Options) {
   const traceId = getTraceId();
   if (!traceId) return;
   try {
-    await new SovaraClient({ projectName: project, fetch }).log({ traceId, [field]: text });
+    await new SovaraClient({ projectName: project, fetch: options.fetch }).log({ traceId, [field]: text });
   } catch (error) {
     const type = error instanceof Error ? error.name : typeof error;
     console.error(`[sovara] Failed to send the trace ${field} error_type=${type}`);
@@ -215,34 +206,37 @@ async function logTraceIo(
  */
 async function sessionStart(event: SessionEvent, options: Options) {
   prune();
-  const state = loadState(event) ?? await newState(event, options);
-  return context("SessionStart", sessionContext(state.project));
+  const state = load(event.session_id) ?? await newState(event, options);
+  // State written by version 0.2.0 has no project.
+  return context("SessionStart", sessionContext(state.project ?? projectName(event)));
 }
 
 function beginTurn(
-  state: SessionState & { project: string }, prompt: string, first: boolean, options: Options,
+  state: SessionState, event: SessionEvent, prompt: string, first: boolean, options: Options,
 ): Promise<string | null> {
-  return briefly(options, (fetch) => resumeRecording(state.session, async () => {
+  return briefly(() => resumeRecording(state.session, async () => {
     await startTurn(prompt);
     // The session's first prompt is the trace input shown in the trace list.
-    if (first) await logTraceIo(state.project, "traceInput", prompt, fetch);
+    if (first) await logTraceIo(state.project ?? projectName(event), "traceInput", prompt, options);
     return exportRecording();
-  }, { fetch }));
+  }, { fetch: options.fetch }));
 }
 
 /**
- * The lessons for a question, or null after LESSONS_TIMEOUT_MS. The SDK retries a timed-out
- * retrieval, so a timeout per request could keep the prompt waiting until Claude Code stops the
- * hook; the hook process exits right after, ending a retrieval still running.
+ * The lessons for a question, retrieved in the handle's recording. The SDK retries a timed-out
+ * retrieval, so this waits only until LESSONS_TIMEOUT_MS after started; the process exits soon
+ * after, ending a retrieval still running.
  */
-async function retrieve(handle: string, question: string, options: Options) {
-  const fetch = withTimeout(options.fetch, LESSONS_TIMEOUT_MS);
+async function retrieve(handle: string, question: string, options: Options, started: number) {
   let timer: NodeJS.Timeout | undefined;
-  const timeout = new Promise<null>((resolve) => {
-    timer = setTimeout(() => resolve(null), LESSONS_TIMEOUT_MS);
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new LessonsTimeout()), started + LESSONS_TIMEOUT_MS - Date.now());
   });
   try {
-    return await Promise.race([resumeRecording(handle, () => retrieveLessons(question), { fetch }), timeout]);
+    return await Promise.race([
+      resumeRecording(handle, () => retrieveLessons(question), { fetch: options.fetch }),
+      timeout,
+    ]);
   } finally {
     clearTimeout(timer);
   }
@@ -250,21 +244,22 @@ async function retrieve(handle: string, question: string, options: Options) {
 
 /** Start a turn for the prompt and resolve to the lessons that match it as extra context. */
 async function userPromptSubmit(event: SessionEvent, options: Options) {
+  const started = Date.now();
   // SessionStart may not have opened the recording; the trace key is stable, so open it now.
-  let state = loadState(event) ?? await newState(event, options);
+  let state = load(event.session_id) ?? await newState(event, options);
   const prompt = String(event.prompt ?? "");
   const first = state.prompt === null;
   let turn: string | null;
   try {
-    turn = await beginTurn(state, prompt, first, options);
+    turn = await beginTurn(state, event, prompt, first, options);
   } catch (error) {
     // Only a recording the exec server lost (e.g. after a restart) is reopened; a passing
     // failure must not open a second recording of the session.
     const lost = (error instanceof SovaraConfigError && error.status === 403)
       || (error instanceof RecordingError && LOST_RECORDING.has(error.code));
     if (!lost) throw error;
-    state = { ...state, session: await open(state.project, event, options) };
-    turn = await beginTurn(state, prompt, first, options);
+    state = { ...state, session: await open(state.project ?? projectName(event), event, options) };
+    turn = await beginTurn(state, event, prompt, first, options);
   }
   // Saved before retrieving lessons, so later steps join this turn even if retrieval fails.
   // The transcript offset marks where the turn's model responses start (see stop()).
@@ -273,9 +268,9 @@ async function userPromptSubmit(event: SessionEvent, options: Options) {
   let lessons = null;
   if (prompt) {
     try {
-      lessons = await retrieve(turn ?? state.session, prompt, options);
+      lessons = await retrieve(turn ?? state.session, prompt, options, started);
     } catch (error) {
-      if (!(error instanceof RecordingError)) throw error;
+      if (!(error instanceof RecordingError || error instanceof LessonsTimeout)) throw error;
     }
   }
   if (!lessons) return null;
@@ -284,13 +279,14 @@ async function userPromptSubmit(event: SessionEvent, options: Options) {
   return context("UserPromptSubmit", lessons.text);
 }
 
-async function record(
-  state: SessionState, call: Call, outcome: Outcome, options: Options, execution?: Execution, traceOutput?: string,
-): Promise<void> {
-  await briefly(options, (fetch) => resumeRecording(state.turn ?? state.session, async () => {
-    await recordStep(call, outcome, { execution });
-    if (traceOutput !== undefined && state.project) await logTraceIo(state.project, "traceOutput", traceOutput, fetch);
-  }, { fetch }));
+type Reply = { execution?: Execution; traceOutput: string; project: string };
+
+/** Record a step; for a reply, also set the trace output to it. */
+async function record(state: SessionState, call: Call, outcome: Outcome, options: Options, reply?: Reply) {
+  await briefly(() => resumeRecording(state.turn ?? state.session, async () => {
+    await recordStep(call, outcome, { execution: reply?.execution });
+    if (reply) await logTraceIo(reply.project, "traceOutput", reply.traceOutput, options);
+  }, { fetch: options.fetch }));
 }
 
 function toolCall(event: HookEvent): Call {
@@ -348,7 +344,7 @@ async function stop(event: SessionEvent, options: Options) {
     status: "success",
     output: { message: textMessage("assistant", reply), usage: usage(responses) },
   };
-  await record(state, call, outcome, options, execution, reply);
+  await record(state, call, outcome, options, { execution, traceOutput: reply, project: state.project ?? projectName(event) });
   // A retrieval belongs to one step, and a later reply in the turn counts only new responses.
   save(event.session_id, { ...state, lessons: null, transcript_offset: end });
   return null;
@@ -358,7 +354,7 @@ async function sessionEnd(event: SessionEvent, options: Options) {
   const state = load(event.session_id);
   if (!state) return null;
   try {
-    await briefly(options, (fetch) => closeRecording(state.session, { fetch }));
+    await briefly(() => closeRecording(state.session, { fetch: options.fetch }));
   } finally {
     remove(event.session_id);
   }
@@ -395,13 +391,15 @@ export async function handle(event: HookEvent, options: Options = {}): Promise<s
 }
 
 /**
- * Resolve to the lessons for a question, retrieved in the calling session's recording. Claude
- * Code passes the session ID to the commands Claude runs in CLAUDE_CODE_SESSION_ID.
+ * Resolve to the lessons for a question, retrieved in the calling session's recording, or reject
+ * with LessonsTimeout. Claude Code passes the session ID to the commands Claude runs in
+ * CLAUDE_CODE_SESSION_ID.
  */
 export async function lessons(question: string, options: Options = {}): Promise<string> {
+  const started = Date.now();
   const sessionId = process.env.CLAUDE_CODE_SESSION_ID?.trim();
   const state = sessionId ? load(sessionId) : null;
   if (!state) return NO_SESSION;
-  const found = await retrieve(state.turn ?? state.session, question, options);
+  const found = await retrieve(state.turn ?? state.session, question, options, started);
   return found ? found.text : NO_LESSONS;
 }

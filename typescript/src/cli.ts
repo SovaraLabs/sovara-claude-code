@@ -39,10 +39,10 @@ async function printLessons(question: string): Promise<number> {
 async function main(): Promise<number> {
   const args = process.argv.slice(2);
   if (args.length === 1 && args[0] === "hook") return hook();
-  const question = args.slice(1).join(" ").trim();
-  if (args[0] === "lessons" && question) return printLessons(question);
+  if (args[0] === "lessons" && args.slice(1).join(" ").trim()) return printLessons(args.slice(1).join(" ").trim());
   console.error(USAGE);
-  return 2;
+  // Not 2: Claude Code treats a hook's exit code 2 as blocking.
+  return 1;
 }
 
 // A hook always exits 0, so a Sovara problem never interrupts Claude Code.

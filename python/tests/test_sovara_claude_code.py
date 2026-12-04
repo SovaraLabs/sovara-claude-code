@@ -395,4 +395,4 @@ def test_the_lessons_command_retrieves_in_the_current_session(
     assert capsys.readouterr().out.strip() == NO_LESSONS
     fake.failing_lessons = True
     assert main(["lessons", "Anything?"]) == 1
-    assert main(["lessons"]) == 2
+    assert main(["lessons"]) == 1

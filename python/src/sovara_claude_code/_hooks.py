@@ -39,8 +39,9 @@ from sovara_claude_code import _state
 
 logger = logging.getLogger("sovara_claude_code")
 
-# Time for lesson retrieval, retries included; the plugin gives UserPromptSubmit 30 s
-# (hooks/hooks.json), which leaves room for starting the turn.
+# Lesson retrieval, retries included, ends this long after the hook starts. A retry's backoff (at
+# most 8 s) can begin just before, which still fits the 30 s Claude Code gives UserPromptSubmit
+# (hooks/hooks.json).
 LESSONS_TIMEOUT_SECONDS = 20.0
 # How long a hook waits, before exiting, for reports the SDK sends in the background.
 FLUSH_SECONDS = 5.0
@@ -61,7 +62,7 @@ _LOST_RECORDING = {"recording_inactive", "not_found"}
 
 
 class LessonsTimeout(Exception):
-    """Lesson retrieval did not finish within LESSONS_TIMEOUT_SECONDS."""
+    """Lesson retrieval did not finish in time."""
 
 
 def _recording_lost(exc: Exception) -> bool:
@@ -184,14 +185,6 @@ def _open(project: str, event: dict[str, Any], http_client: httpx.Client | None)
         )
 
 
-def _load(event: dict[str, Any]) -> dict[str, Any] | None:
-    """Return the session's state; state from older versions gets the project it would use."""
-    state = _state.load(event["session_id"])
-    if state is not None:
-        state.setdefault("project", project_name(event))
-    return state
-
-
 def _new_state(event: dict[str, Any], http_client: httpx.Client | None) -> dict[str, Any]:
     """Open the session's recording and return its state; the project is kept for the session."""
     project = project_name(event)
@@ -208,8 +201,10 @@ def session_start(event: dict[str, Any], http_client: httpx.Client | None = None
     every SessionStart adds it again.
     """
     _state.prune()
-    state = _load(event) or _new_state(event, http_client)
-    return _context("SessionStart", SESSION_CONTEXT.format(project=state["project"]))
+    state = _state.load(event["session_id"]) or _new_state(event, http_client)
+    # State written by version 0.2.0 has no project.
+    project = state.get("project") or project_name(event)
+    return _context("SessionStart", SESSION_CONTEXT.format(project=project))
 
 
 def _start_turn(
@@ -224,8 +219,8 @@ def _start_turn(
 
 
 @contextlib.contextmanager
-def _lessons_client(http_client: httpx.Client | None):
-    """Yield the caller's client, else one whose requests all end within the lessons timeout.
+def _lessons_client(http_client: httpx.Client | None, deadline: float):
+    """Yield the caller's client, else one whose requests all end by deadline (monotonic).
 
     The SDK retries a timed-out retrieval, so a timeout per request could keep the prompt
     waiting until Claude Code stops the hook.
@@ -233,7 +228,6 @@ def _lessons_client(http_client: httpx.Client | None):
     if http_client is not None:
         yield http_client
         return
-    deadline = time.monotonic() + LESSONS_TIMEOUT_SECONDS
 
     def limit(request: httpx.Request) -> None:
         remaining = deadline - time.monotonic()
@@ -245,9 +239,16 @@ def _lessons_client(http_client: httpx.Client | None):
         yield client
 
 
-def _retrieve(handle: str, context: str, http_client: httpx.Client | None) -> LessonContext | None:
+def _retrieve(
+    handle: str, context: str, http_client: httpx.Client | None, started: float
+) -> LessonContext | None:
+    """Retrieve lessons in the handle's recording, giving up LESSONS_TIMEOUT_SECONDS after started.
+
+    Raises:
+        LessonsTimeout: Retrieval did not finish in time.
+    """
     with (
-        _lessons_client(http_client) as client,
+        _lessons_client(http_client, started + LESSONS_TIMEOUT_SECONDS) as client,
         sovara.resume_recording(handle, http_client=client),
     ):
         return sovara.retrieve_lessons(context)
@@ -257,9 +258,10 @@ def user_prompt_submit(
     event: dict[str, Any], http_client: httpx.Client | None = None
 ) -> str | None:
     """Start a turn for the prompt and return the lessons that match it as extra context."""
+    started = time.monotonic()
     session_id = event["session_id"]
     # SessionStart may not have opened the recording; the trace key is stable, so open it now.
-    state = _load(event) or _new_state(event, http_client)
+    state = _state.load(session_id) or _new_state(event, http_client)
     prompt = str(event.get("prompt") or "")
     first = state["prompt"] is None
     try:
@@ -269,7 +271,8 @@ def user_prompt_submit(
         # failure must not open a second recording of the session.
         if not _recording_lost(exc):
             raise
-        state = {**state, "session": _open(state["project"], event, http_client)}
+        project = state.get("project") or project_name(event)
+        state = {**state, "session": _open(project, event, http_client)}
         turn = _start_turn(state["session"], prompt, first, http_client)
     # Saved before retrieving lessons, so later steps join this turn even if retrieval fails.
     # The transcript offset marks where the turn's model responses start (see stop()).
@@ -282,7 +285,8 @@ def user_prompt_submit(
     }
     _state.save(session_id, state)
     try:
-        lessons = _retrieve(turn or state["session"], prompt, http_client) if prompt else None
+        handle = turn or state["session"]
+        lessons = _retrieve(handle, prompt, http_client, started) if prompt else None
     except (sovara.RecordingError, LessonsTimeout):
         lessons = None
     if lessons is None:
@@ -300,6 +304,7 @@ def _record(
     call: Any,
     outcome: Any,
     http_client: httpx.Client | None,
+    *,
     execution: Execution | None = None,
     trace_output: str | None = None,
 ) -> None:
@@ -372,7 +377,14 @@ def stop(event: dict[str, Any], http_client: httpx.Client | None = None) -> str 
         if lessons
         else None
     )
-    _record(state, call, SuccessOutcome(output=output), http_client, execution, reply)
+    _record(
+        state,
+        call,
+        SuccessOutcome(output=output),
+        http_client,
+        execution=execution,
+        trace_output=reply,
+    )
     # A retrieval belongs to one step, and a later reply in the turn counts only new responses.
     _state.save(session_id, {**state, "lessons": None, "transcript_offset": offset})
     return None
@@ -434,9 +446,10 @@ def lessons(question: str, http_client: httpx.Client | None = None) -> str:
         RecordingError: The server did not answer.
         LessonsTimeout: Retrieval took longer than LESSONS_TIMEOUT_SECONDS.
     """
+    started = time.monotonic()
     session_id = os.environ.get("CLAUDE_CODE_SESSION_ID", "").strip()
     state = _state.load(session_id) if session_id else None
     if state is None:
         return NO_SESSION
-    found = _retrieve(state.get("turn") or state["session"], question, http_client)
+    found = _retrieve(state.get("turn") or state["session"], question, http_client, started)
     return found.text if found else NO_LESSONS

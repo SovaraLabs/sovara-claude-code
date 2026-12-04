@@ -33,7 +33,7 @@ Bring your team's domain knowledge into Claude Code and review agent sessions to
 Sessions are recorded to the Sovara project named after the Git repository
 (the name in its `origin` URL), so everyone working on a repository shares one
 project. Outside a repository, the project is named after the folder you start
-Claude Code in.
+Claude Code in. Repositories with the same name share a project unless you choose one.
 
 To choose the project for everyone on the repository, commit it to the
 repository's `.claude/settings.json`:

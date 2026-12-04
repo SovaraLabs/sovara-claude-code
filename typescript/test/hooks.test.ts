@@ -3,7 +3,7 @@ import { appendFileSync, mkdirSync, mkdtempSync, readdirSync, statSync } from "n
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { handle, LESSONS_TIMEOUT_MS, lessons, NO_LESSONS, NO_SESSION, REQUEST_TIMEOUT_MS } from "../src/hooks.js";
+import { handle, LESSONS_TIMEOUT_MS, lessons, LessonsTimeout, NO_LESSONS, NO_SESSION } from "../src/hooks.js";
 import { load } from "../src/state.js";
 
 const TOKEN = "write-token-secret";
@@ -247,20 +247,6 @@ describe("Claude Code hooks", () => {
     expect(() => load("../escape")).toThrow();
   });
 
-  it("gives lesson retrieval longer than recording requests", async () => {
-    const server = fakeServer();
-    const timeout = vi.spyOn(AbortSignal, "timeout");
-    const timeouts: Record<string, number> = {};
-    const fetch = ((input: string | URL | Request, init?: RequestInit) => {
-      timeouts[new URL(String(input)).pathname.split("/").at(-1)!] = timeout.mock.lastCall![0];
-      return server.fetch(input, init);
-    }) as typeof globalThis.fetch;
-    await handle(event("SessionStart", { source: "startup" }), { fetch });
-    expect(await handle(event("UserPromptSubmit", { prompt: "hi" }), { fetch })).not.toBeNull();
-    expect(timeouts.turns).toBe(REQUEST_TIMEOUT_MS);
-    expect(timeouts["lesson-retrievals"]).toBe(LESSONS_TIMEOUT_MS);
-  });
-
   it("ends a retried lesson retrieval at the lessons timeout", async () => {
     const server = fakeServer();
     await handle(event("SessionStart", { source: "startup" }), { fetch: server.fetch });
@@ -310,5 +296,17 @@ describe("Claude Code hooks", () => {
 
     server.lost.lessons = null;
     expect(await lessons("Anything?", { fetch: server.fetch })).toBe(NO_LESSONS);
+
+    // Sovara being slow is an error, not "no lessons".
+    server.lost.failingLessons = true;
+    server.lost.lessonStatus = 503;
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const slow = expect(lessons("Anything?", { fetch: server.fetch })).rejects.toBeInstanceOf(LessonsTimeout);
+      await vi.advanceTimersByTimeAsync(LESSONS_TIMEOUT_MS);
+      await slow;
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
