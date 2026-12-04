@@ -60,7 +60,7 @@ sovara-claude-code lessons "How do we calculate adjusted EBITDA?"
 ```
 
 Recorded sessions show each prompt, tool call and reply with the model, token
-usage and the lessons Claude received, so your team can review how they were used.
+usage and the lessons added to the prompt, so your team can review how they were used.
 
 If Sovara is unavailable, Claude Code continues running.
 

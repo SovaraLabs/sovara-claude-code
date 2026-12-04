@@ -2,18 +2,14 @@
 
 import json
 import subprocess
+import time
 
 import httpx
 import pytest
 
 from sovara_claude_code import _state, handle
 from sovara_claude_code.__main__ import main
-from sovara_claude_code._hooks import (
-    LESSONS_TIMEOUT_SECONDS,
-    NO_LESSONS,
-    NO_SESSION,
-    REQUEST_TIMEOUT_SECONDS,
-)
+from sovara_claude_code._hooks import LESSONS_TIMEOUT_SECONDS, NO_LESSONS, NO_SESSION
 
 TOKEN = "write-token-secret"
 HEALTH = {
@@ -32,6 +28,7 @@ class FakeExecServer:
         self.failing_turns = 0
         self.failing_status = 500
         self.failing_lessons = False
+        self.lesson_status = 500
         self.failing_opens = 0
         self.requests: list[tuple[str, dict]] = []
         self.timeouts: dict[str, float] = {}
@@ -68,7 +65,7 @@ class FakeExecServer:
                 )
             return httpx.Response(200, json={"turn_id": "turn-1", "recording_id": "rec-1"})
         if path.endswith("/lesson-retrievals") and self.failing_lessons:
-            return httpx.Response(500, json={"error": "internal_error", "message": "x"})
+            return httpx.Response(self.lesson_status, json={"error": "x", "message": "x"})
         if path.endswith("/lesson-retrievals"):
             context = (
                 {"text": self.lessons, "retrieval_id": "retrieval-1"} if self.lessons else None
@@ -321,27 +318,66 @@ def test_a_session_that_could_not_start_is_recorded_from_the_next_prompt(server)
     ]
 
 
-def test_lesson_retrieval_gets_longer_than_recording_requests(server, monkeypatch):
+@pytest.fixture
+def own_clients(server, monkeypatch):
+    """Route the clients the hooks and the SDK create themselves to the fake server."""
     fake, _ = server
     real_client = httpx.Client
     monkeypatch.setattr(
         "sovara_claude_code._hooks.httpx.Client",
         lambda **kwargs: real_client(transport=httpx.MockTransport(fake), **kwargs),
     )
+    return fake
+
+
+def test_lesson_retrieval_gets_longer_than_recording_requests(own_clients):
+    fake = own_clients
     handle(_event("SessionStart", source="startup"))
     assert handle(_event("UserPromptSubmit", prompt="hi")) is not None
 
-    assert fake.timeouts["turns"] == REQUEST_TIMEOUT_SECONDS
-    assert fake.timeouts["lesson-retrievals"] == LESSONS_TIMEOUT_SECONDS
+    assert fake.timeouts["turns"] == 5.0  # the SDK's limit inside short_retries()
+    assert 19 < fake.timeouts["lesson-retrievals"] <= LESSONS_TIMEOUT_SECONDS
 
 
-def test_the_lessons_command_retrieves_in_the_current_session(server, monkeypatch, capsys):
+def test_a_retried_lesson_retrieval_ends_at_the_lessons_timeout(own_clients, monkeypatch):
+    fake = own_clients
+    monkeypatch.setattr("sovara_claude_code._hooks.LESSONS_TIMEOUT_SECONDS", 1.0)
+    handle(_event("SessionStart", source="startup"))
+    fake.failing_lessons, fake.lesson_status = True, 503  # retried by the SDK
+
+    started = time.monotonic()
+    assert handle(_event("UserPromptSubmit", prompt="hi")) is None
+    assert time.monotonic() - started < 3
+    assert fake.paths().count("/lesson-retrievals") > 1
+
+
+def test_a_reply_being_written_counts_toward_the_next_reply(server, tmp_path):
     fake, client = server
-    real_client = httpx.Client
-    monkeypatch.setattr(
-        "sovara_claude_code._hooks.httpx.Client",
-        lambda **kwargs: real_client(transport=httpx.MockTransport(fake), **kwargs),
+    transcript = tmp_path / "transcript.jsonl"
+    transcript.touch()
+    handle(_event("SessionStart", source="startup"), client)
+    handle(_event("UserPromptSubmit", prompt="hi", transcript_path=str(transcript)), client)
+    line = "".join(
+        json.dumps(entry) + "\n" for entry in _assistant("m1", "claude-opus-5-5", "a", 5)
     )
+    with transcript.open("a") as file:
+        file.write(line[:20])
+    stop = _event("Stop", last_assistant_message="a", transcript_path=str(transcript))
+    handle(stop, client)
+    with transcript.open("a") as file:
+        file.write(line[20:])
+    _append(transcript, *_assistant("m2", "claude-opus-5-5", "b", 7))
+    handle({**stop, "last_assistant_message": "b"}, client)
+
+    first, second = (r["outcome"]["value"]["output"].get("usage") for r in fake.records())
+    assert first is None
+    assert second["input_tokens"] == 12
+
+
+def test_the_lessons_command_retrieves_in_the_current_session(
+    server, own_clients, monkeypatch, capsys
+):
+    fake, client = server
     monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
     assert main(["lessons", "How", "do", "we", "deploy?"]) == 0
     assert capsys.readouterr().out.strip() == NO_SESSION

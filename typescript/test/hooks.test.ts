@@ -17,7 +17,7 @@ const HEALTH = {
 function fakeServer(lessonText: string | null = "Run the tests first.") {
   const requests: Array<{ path: string; body: Record<string, any> }> = [];
   const lost = {
-    recordings: 0, failingTurns: 0, failingStatus: 500, failingLessons: false, failingOpens: 0,
+    recordings: 0, failingTurns: 0, failingStatus: 500, failingLessons: false, lessonStatus: 500, failingOpens: 0,
     lessons: lessonText,
   };
   const fetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
@@ -47,7 +47,7 @@ function fakeServer(lessonText: string | null = "Run the tests first.") {
       return Response.json({ turn_id: "turn-1", recording_id: "rec-1" });
     }
     if (path.endsWith("/lesson-retrievals") && lost.failingLessons) {
-      return Response.json({ error: "internal_error", message: "x" }, { status: 500 });
+      return Response.json({ error: "x", message: "x" }, { status: lost.lessonStatus });
     }
     if (path.endsWith("/lesson-retrievals")) {
       const context = lost.lessons ? { text: lost.lessons, retrieval_id: "r1" } : null;
@@ -259,6 +259,42 @@ describe("Claude Code hooks", () => {
     expect(await handle(event("UserPromptSubmit", { prompt: "hi" }), { fetch })).not.toBeNull();
     expect(timeouts.turns).toBe(REQUEST_TIMEOUT_MS);
     expect(timeouts["lesson-retrievals"]).toBe(LESSONS_TIMEOUT_MS);
+  });
+
+  it("ends a retried lesson retrieval at the lessons timeout", async () => {
+    const server = fakeServer();
+    await handle(event("SessionStart", { source: "startup" }), { fetch: server.fetch });
+    server.lost.failingLessons = true;
+    server.lost.lessonStatus = 503; // retried by the SDK
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const output = handle(event("UserPromptSubmit", { prompt: "hi" }), { fetch: server.fetch });
+      await vi.advanceTimersByTimeAsync(LESSONS_TIMEOUT_MS);
+      expect(await output).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(server.paths().filter((p) => p === "/lesson-retrievals").length).toBeGreaterThan(1);
+  });
+
+  it("counts a reply still being written toward the next reply", async () => {
+    const server = fakeServer();
+    const transcript = join(dir, "transcript.jsonl");
+    appendFileSync(transcript, "");
+    const run = (name: string, fields?: Record<string, unknown>) =>
+      handle(event(name, { transcript_path: transcript, ...fields }), { fetch: server.fetch });
+    await run("SessionStart");
+    await run("UserPromptSubmit", { prompt: "hi" });
+    const lines = assistant("m1", "claude-opus-5-5", 5).map((entry) => `${JSON.stringify(entry)}\n`).join("");
+    appendFileSync(transcript, lines.slice(0, 20));
+    await run("Stop", { last_assistant_message: "a" });
+    appendFileSync(transcript, lines.slice(20));
+    append(transcript, ...assistant("m2", "claude-opus-5-5", 7));
+    await run("Stop", { last_assistant_message: "b" });
+
+    const [first, second] = server.records().map((r) => r.outcome.value.output.usage ?? null);
+    expect(first).toBeNull();
+    expect(second.input_tokens).toBe(12);
   });
 
   it("retrieves lessons for a question in the current session", async () => {
