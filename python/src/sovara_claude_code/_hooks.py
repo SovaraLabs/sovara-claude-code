@@ -40,9 +40,9 @@ from sovara_claude_code import _state
 logger = logging.getLogger("sovara_claude_code")
 
 # Lesson retrieval, retries included, ends this long after the hook starts. A retry's backoff (at
-# most 8 s) can begin just before, which still fits the 30 s Claude Code gives UserPromptSubmit
-# (hooks/hooks.json).
-LESSONS_TIMEOUT_SECONDS = 20.0
+# most 8 s) can begin just before, which still fits, with process start-up, in the 30 s Claude
+# Code gives UserPromptSubmit (hooks/hooks.json).
+LESSONS_TIMEOUT_SECONDS = 18.0
 # How long a hook waits, before exiting, for reports the SDK sends in the background.
 FLUSH_SECONDS = 5.0
 
@@ -107,9 +107,8 @@ def _folder_project(event: dict[str, Any]) -> str:
 
 def project_name(event: dict[str, Any]) -> str:
     """Return SOVARA_PROJECT, else the Git repository's name, else the working folder's."""
-    if os.environ.get("SOVARA_PROJECT", "").strip():
-        return _folder_project(event)
-    return _repository_name(_cwd(event)) or _folder_project(event)
+    configured = os.environ.get("SOVARA_PROJECT", "").strip()
+    return configured or _repository_name(_cwd(event)) or _folder_project(event)
 
 
 def _text_message(role: str, text: str) -> Message:
@@ -261,15 +260,15 @@ def _lessons_client(http_client: httpx.Client | None, deadline: float):
 
 
 def _retrieve(
-    handle: str, context: str, http_client: httpx.Client | None, started: float
+    handle: str, context: str, http_client: httpx.Client | None, deadline: float
 ) -> LessonContext | None:
-    """Retrieve lessons in the handle's recording, giving up LESSONS_TIMEOUT_SECONDS after started.
+    """Retrieve lessons in the handle's recording, giving up at deadline (monotonic).
 
     Raises:
         LessonsTimeout: Retrieval did not finish in time.
     """
     with (
-        _lessons_client(http_client, started + LESSONS_TIMEOUT_SECONDS) as client,
+        _lessons_client(http_client, deadline) as client,
         sovara.resume_recording(handle, http_client=client),
     ):
         return sovara.retrieve_lessons(context)
@@ -279,7 +278,7 @@ def user_prompt_submit(
     event: dict[str, Any], http_client: httpx.Client | None = None
 ) -> str | None:
     """Start a turn for the prompt and return the lessons that match it as extra context."""
-    started = time.monotonic()
+    deadline = time.monotonic() + LESSONS_TIMEOUT_SECONDS
     session_id = event["session_id"]
     # SessionStart may not have opened the recording; the trace key is stable, so open it now.
     state = _load(event) or _new_state(event, http_client)
@@ -302,7 +301,7 @@ def user_prompt_submit(
     _state.save(session_id, state)
     try:
         handle = turn or state["session"]
-        lessons = _retrieve(handle, prompt, http_client, started) if prompt else None
+        lessons = _retrieve(handle, prompt, http_client, deadline) if prompt else None
     except (sovara.RecordingError, LessonsTimeout):
         lessons = None
     if lessons is None:
@@ -462,12 +461,12 @@ def lessons(question: str, http_client: httpx.Client | None = None) -> str:
         RecordingError: The server did not answer.
         LessonsTimeout: Retrieval took longer than LESSONS_TIMEOUT_SECONDS.
     """
-    started = time.monotonic()
+    deadline = time.monotonic() + LESSONS_TIMEOUT_SECONDS
     session_id = os.environ.get("CLAUDE_CODE_SESSION_ID", "").strip()
     if not session_id:
         return NO_SESSION_ID
     state = _state.load(session_id)
     if state is None:
         return NO_SESSION
-    found = _retrieve(state.get("turn") or state["session"], question, http_client, started)
+    found = _retrieve(state.get("turn") or state["session"], question, http_client, deadline)
     return found.text if found else NO_LESSONS

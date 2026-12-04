@@ -239,13 +239,13 @@ function beginTurn(
 
 /**
  * The lessons for a question, retrieved in the handle's recording. The SDK retries a timed-out
- * retrieval, so this waits only until LESSONS_TIMEOUT_MS after started; the process exits soon
+ * retrieval, so this waits only until deadline (epoch ms); the process exits soon
  * after, ending a retrieval still running.
  */
-async function retrieve(handle: string, question: string, options: Options, started: number) {
+async function retrieve(handle: string, question: string, options: Options, deadline: number) {
   let timer: NodeJS.Timeout | undefined;
   const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new LessonsTimeout()), started + LESSONS_TIMEOUT_MS - Date.now());
+    timer = setTimeout(() => reject(new LessonsTimeout()), deadline - Date.now());
   });
   try {
     return await Promise.race([
@@ -259,7 +259,7 @@ async function retrieve(handle: string, question: string, options: Options, star
 
 /** Start a turn for the prompt and resolve to the lessons that match it as extra context. */
 async function userPromptSubmit(event: SessionEvent, options: Options) {
-  const started = Date.now();
+  const deadline = Date.now() + LESSONS_TIMEOUT_MS;
   // SessionStart may not have opened the recording; the trace key is stable, so open it now.
   let state = loadState(event) ?? await newState(event, options);
   const prompt = String(event.prompt ?? "");
@@ -277,7 +277,6 @@ async function userPromptSubmit(event: SessionEvent, options: Options) {
     turn = await beginTurn(state, prompt, first, options);
   }
   // Saved before retrieving lessons, so later steps join this turn even if retrieval fails.
-  // The transcript offset marks where the turn's model responses start (see stop()).
   // The transcript offset marks where the next model responses start; after the first turn only
   // stop() moves it, so a response written after a Stop counts toward the next reply.
   const saved = { ...state, turn, prompt, lessons: null, transcript_offset: state.transcript_offset ?? transcriptSize(event) };
@@ -285,7 +284,7 @@ async function userPromptSubmit(event: SessionEvent, options: Options) {
   let lessons = null;
   if (prompt) {
     try {
-      lessons = await retrieve(turn ?? state.session, prompt, options, started);
+      lessons = await retrieve(turn ?? state.session, prompt, options, deadline);
     } catch (error) {
       if (!(error instanceof RecordingError || error instanceof LessonsTimeout)) throw error;
     }
@@ -413,11 +412,11 @@ export async function handle(event: HookEvent, options: Options = {}): Promise<s
  * CLAUDE_CODE_SESSION_ID.
  */
 export async function lessons(question: string, options: Options = {}): Promise<string> {
-  const started = Date.now();
+  const deadline = Date.now() + LESSONS_TIMEOUT_MS;
   const sessionId = process.env.CLAUDE_CODE_SESSION_ID?.trim();
   if (!sessionId) return NO_SESSION_ID;
   const state = load(sessionId);
   if (!state) return NO_SESSION;
-  const found = await retrieve(state.turn ?? state.session, question, options, started);
+  const found = await retrieve(state.turn ?? state.session, question, options, deadline);
   return found ? found.text : NO_LESSONS;
 }

@@ -222,19 +222,23 @@ def test_a_resumed_session_keeps_its_recording_and_its_context(server):
     assert "Sovara project: my-repo." in resumed
 
 
-def test_a_session_from_version_0_2_0_keeps_its_folder_project(server, tmp_path):
+def test_a_session_from_version_0_2_0_keeps_its_folder_project(server, tmp_path, monkeypatch):
     fake, client = server
     clone = tmp_path / "my-checkout"
     subprocess.run(["git", "init", "-q", str(clone)], check=True)
     remote = ["git", "-C", str(clone), "remote", "add", "origin", "git@x:acme/loan-calculator.git"]
     subprocess.run(remote, check=True)
-    # Version 0.2.0 saved no project; it recorded to the working folder's.
-    _state.save("s1", {"session": "handle", "turn": None, "prompt": None})
+    # Version 0.2.0 kept state, without a project, in Claude Code's plugin data directory.
+    plugin_data = tmp_path / "plugin-data"
+    plugin_data.mkdir()
+    (plugin_data / "s1.json").write_text(json.dumps({"session": "h", "turn": None, "prompt": None}))
+    monkeypatch.setenv("CLAUDE_PLUGIN_DATA", str(plugin_data))
 
     started = handle({**_event("SessionStart", source="resume"), "cwd": str(clone)}, client)
 
     assert "Sovara project: my-checkout." in started
     assert _state.load("s1")["project"] == "my-checkout"
+    assert list(plugin_data.iterdir()) == []
     assert fake.requests == []
 
 
@@ -357,7 +361,9 @@ def test_lesson_retrieval_gets_longer_than_recording_requests(own_clients):
     assert handle(_event("UserPromptSubmit", prompt="hi")) is not None
 
     assert fake.timeouts["turns"] == 5.0  # the SDK's limit inside short_retries()
-    assert 19 < fake.timeouts["lesson-retrievals"] <= LESSONS_TIMEOUT_SECONDS
+    assert (
+        LESSONS_TIMEOUT_SECONDS - 1 < fake.timeouts["lesson-retrievals"] <= LESSONS_TIMEOUT_SECONDS
+    )
 
 
 def test_a_retried_lesson_retrieval_ends_at_the_lessons_timeout(own_clients, monkeypatch):

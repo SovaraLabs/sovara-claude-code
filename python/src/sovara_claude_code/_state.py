@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import tempfile
 import time
 from pathlib import Path
@@ -36,10 +37,21 @@ def _path(session_id: str) -> Path:
     return state_dir() / f"{session_id}.json"
 
 
+def _move_from_plugin_data(path: Path) -> None:
+    """Move state that version 0.2.0 kept in Claude Code's plugin data directory (hooks only)."""
+    plugin_data = os.environ.get("CLAUDE_PLUGIN_DATA", "").strip()
+    old = Path(plugin_data) / path.name if plugin_data else None
+    if old is not None and old.is_file() and not path.exists():
+        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        shutil.move(old, path)
+
+
 def load(session_id: str) -> dict[str, Any] | None:
     """Return the session's state, or None when it has none."""
+    path = _path(session_id)
+    _move_from_plugin_data(path)
     try:
-        return json.loads(_path(session_id).read_text(encoding="utf-8"))
+        return json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
         return None
 

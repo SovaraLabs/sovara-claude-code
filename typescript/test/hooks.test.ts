@@ -1,10 +1,10 @@
 import { execFileSync } from "node:child_process";
-import { appendFileSync, mkdirSync, mkdtempSync, readdirSync, statSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { handle, LESSONS_TIMEOUT_MS, lessons, LessonsTimeout, NO_LESSONS, NO_SESSION, NO_SESSION_ID } from "../src/hooks.js";
-import { load, save, stateDir } from "../src/state.js";
+import { load, stateDir } from "../src/state.js";
 
 const TOKEN = "write-token-secret";
 const HEALTH = {
@@ -159,13 +159,17 @@ describe("Claude Code hooks", () => {
     const clone = join(dir, "my-checkout");
     execFileSync("git", ["init", "-q", clone]);
     execFileSync("git", ["-C", clone, "remote", "add", "origin", "git@x:acme/loan-calculator.git"]);
-    // Version 0.2.0 saved no project; it recorded to the working folder's.
-    save("s1", { session: "handle", turn: null, prompt: null });
+    // Version 0.2.0 kept state, without a project, in Claude Code's plugin data directory.
+    const pluginData = join(dir, "plugin-data");
+    mkdirSync(pluginData);
+    writeFileSync(join(pluginData, "s1.json"), JSON.stringify({ session: "h", turn: null, prompt: null }));
+    vi.stubEnv("CLAUDE_PLUGIN_DATA", pluginData);
 
     const started = await handle(event("SessionStart", { source: "resume", cwd: clone }), { fetch: server.fetch });
 
     expect(started).toContain("Sovara project: my-checkout.");
     expect(load("s1")!.project).toBe("my-checkout");
+    expect(readdirSync(pluginData)).toEqual([]);
     expect(server.requests).toEqual([]);
   });
 

@@ -6,7 +6,7 @@
  * written atomically, and never logged. The format is shared with the Python integration
  * (`sovara-claude-code`).
  */
-import { mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -41,9 +41,25 @@ function statePath(sessionId: string): string {
   return join(stateDir(), `${sessionId}.json`);
 }
 
-export function load(sessionId: string): SessionState | null {
+/** Move state that version 0.2.0 kept in Claude Code's plugin data directory (hooks only). */
+function moveFromPluginData(path: string, sessionId: string): void {
+  const pluginData = process.env.CLAUDE_PLUGIN_DATA?.trim();
+  const old = pluginData ? join(pluginData, `${sessionId}.json`) : null;
+  if (!old || !existsSync(old) || existsSync(path)) return;
+  mkdirSync(stateDir(), { recursive: true, mode: 0o700 });
   try {
-    return JSON.parse(readFileSync(statePath(sessionId), "utf8")) as SessionState;
+    renameSync(old, path);
+  } catch {
+    copyFileSync(old, path);
+    rmSync(old, { force: true });
+  }
+}
+
+export function load(sessionId: string): SessionState | null {
+  const path = statePath(sessionId);
+  moveFromPluginData(path, sessionId);
+  try {
+    return JSON.parse(readFileSync(path, "utf8")) as SessionState;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
     throw error;
