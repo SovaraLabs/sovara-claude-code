@@ -37,7 +37,8 @@ pytestmark = pytest.mark.skipif(
     not REPO or CLAUDE is None, reason="needs SOVARA_REPO (a sovara checkout) and claude"
 )
 
-# Runs tests.integration_backend with test routes it lacks: the trace's name and turns, and
+# Runs tests.integration_backend with test routes it lacks: the trace's name (with its turns,
+# in the shape GET /e2e/recordings will return them, for a backend that does not yet), and
 # lessons turned on by the caller's own trace identifier.
 BACKEND = """
 import json
@@ -58,9 +59,9 @@ def build_app():
 
     async def wrapped(scope, receive, send):
         path = scope.get("path", "")
-        if scope["type"] == "http" and path.startswith("/e2e/turns/"):
+        if scope["type"] == "http" and path.startswith("/e2e/traces/"):
             with session_scope() as session:
-                trace_id = canonical(session, path.removeprefix("/e2e/turns/"))
+                trace_id = canonical(session, path.removeprefix("/e2e/traces/"))
                 rows = session.scalars(
                     select(TraceTurn)
                     .where(TraceTurn.trace_id == trace_id)
@@ -72,8 +73,9 @@ def build_app():
                         "turn_id": row.turn_id,
                         "turn_input": row.turn_input,
                         "turn_output": row.turn_output,
+                        "turn_no": row.turn_no,
                         "turn_output_step_uuid": row.turn_output_step_uuid,
-                        "ended": row.ended_at is not None,
+                        "ended_at": row.ended_at and row.ended_at.isoformat(),
                     }
                     for row in rows
                 ]
@@ -324,14 +326,16 @@ def test_each_prompt_is_a_turn_ended_with_its_reply(tmp_path, backend, model, ru
 
     recorded = httpx.get(f"{backend}/e2e/recordings/{trace}", timeout=60).raise_for_status()
     stored = recorded.json()
-    named = httpx.get(f"{backend}/e2e/turns/{trace}").raise_for_status().json()
-    turns = named["turns"]
+    named = httpx.get(f"{backend}/e2e/traces/{trace}").raise_for_status().json()
+    # TODO: drop the fallback once feat/judges returns turns from GET /e2e/recordings.
+    turns = stored["turns"] if "turns" in stored else named["turns"]
 
     assert named["name"] == PROMPTS[0]
+    assert [turn["turn_no"] for turn in turns] == sorted(turn["turn_no"] for turn in turns)
     assert [recording["status"] for recording in stored["recordings"]] == ["completed"]
     assert [turn["turn_input"] for turn in turns] == list(PROMPTS)
     assert [turn["turn_output"] for turn in turns] == [f"Done: {prompt}" for prompt in PROMPTS]
-    assert all(turn["ended"] for turn in turns)
+    assert all(turn["ended_at"] for turn in turns)
     for turn in turns:
         steps = [step for step in stored["steps"] if step["turn_id"] == turn["turn_id"]]
         # Each turn holds its Bash call, then Claude's reply, which produced the turn's output.
