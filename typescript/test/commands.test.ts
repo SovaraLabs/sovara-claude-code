@@ -1,0 +1,130 @@
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { project, status, statusline, UsageError } from "../src/commands.js";
+import { handle } from "../src/hooks.js";
+import { projectChoice } from "../src/project.js";
+import { load } from "../src/state.js";
+
+const HEALTH = {
+  status: "ok",
+  service: "sovara-exec-server",
+  compatibility: { component: "exec-server", contracts: { "runner-api": [6] } },
+};
+
+/** A fake exec server; every recording is trace-1 in project-1. */
+function fakeServer() {
+  const requests: Array<{ path: string; body: Record<string, any> }> = [];
+  const fetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+    const path = new URL(String(input)).pathname;
+    if (path === "/exec/health") return Response.json(HEALTH);
+    const body = JSON.parse(String(init?.body ?? "{}"));
+    requests.push({ path, body });
+    if (path === "/exec/traces") {
+      return Response.json({
+        trace_id: "trace-1", recording_id: "rec-1", project_id: "project-1", appended: false, trace_write_token: "t",
+      });
+    }
+    if (path.endsWith("/turns")) return Response.json({ turn_id: "turn-1", recording_id: "rec-1" });
+    if (path.endsWith("/lesson-retrievals")) {
+      return Response.json({ ok: true, lesson_context: { text: "Run the tests first.", retrieval_id: "r1" } });
+    }
+    return Response.json({ ok: true });
+  }) as unknown as typeof globalThis.fetch;
+  const paths = () => requests.map((r) => r.path.replace("/exec/traces/trace-1", "") || r.path);
+  return { fetch, requests, paths };
+}
+
+const event = (name: string, fields: Record<string, unknown> = {}) => ({
+  hook_event_name: name, session_id: "s1", cwd: "/work/my-repo", ...fields,
+});
+
+let dir: string;
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), "sovara-claude-code-"));
+  vi.stubEnv("HOME", dir);
+  vi.stubEnv("SOVARA_EXEC_SERVER_URL", "http://exec.test");
+  vi.stubEnv("SOVARA_PROJECT", "");
+  vi.stubEnv("CLAUDE_PROJECT_DIR", "");
+  vi.stubEnv("CLAUDE_CODE_SESSION_ID", "");
+});
+
+describe("plugin commands", () => {
+  it("gives the plugin's own commands no lessons and doesn't count them", async () => {
+    const server = fakeServer();
+    await handle(event("SessionStart", { source: "startup" }), { fetch: server.fetch });
+    expect(await handle(event("UserPromptSubmit", { prompt: "/sovara-recording:status" }), { fetch: server.fetch })).toBeNull();
+    await handle(event("UserPromptSubmit", { prompt: "Fix the build" }), { fetch: server.fetch });
+
+    expect(server.paths().filter((p) => p === "/lesson-retrievals")).toHaveLength(1);
+    const inputs = server.requests.filter((r) => r.path === "/exec/log-fields").map((r) => r.body.payload.trace_input);
+    // The command is the input only until the first real prompt replaces it.
+    expect(inputs).toEqual(["/sovara-recording:status", "Fix the build"]);
+    expect([load("s1")!.prompts, load("s1")!.prompts_with_lessons]).toEqual([1, 1]);
+  });
+
+  it("keeps a resumed session's trace input", async () => {
+    const server = fakeServer();
+    await handle(event("SessionStart", { source: "resume" }), { fetch: server.fetch });
+    await handle(event("UserPromptSubmit", { prompt: "And one more thing" }), { fetch: server.fetch });
+    expect(server.paths()).not.toContain("/exec/log-fields");
+  });
+
+  it("shows the project, where it came from, the trace and the lessons", async () => {
+    const server = fakeServer();
+    vi.stubEnv("SOVARA_PROJECT", "Lending team");
+    await handle(event("SessionStart", { source: "startup" }), { fetch: server.fetch });
+    await handle(event("UserPromptSubmit", { prompt: "hi" }), { fetch: server.fetch });
+    vi.stubEnv("CLAUDE_CODE_SESSION_ID", "s1");
+
+    expect(status().replace(/https?:\/\/[^/\s]+\/project\//g, "<server>/project/").split("\n")).toEqual([
+      "Sovara project: Lending team (from the SOVARA_PROJECT environment variable)",
+      "Project page: <server>/project/project-1",
+      "This session's trace: <server>/project/project-1/trace/trace-1",
+      "Lessons added to 1 of 1 prompts in this session.",
+      "Switch project: /sovara-recording:project <name> [--save local|team|user]",
+    ]);
+    expect(statusline({ session_id: "s1" })).toBe("Sovara: Lending team · lessons on 1/1 prompts");
+    expect(statusline({})).toBe("Sovara: not recording");
+  });
+
+  it("switches the session to another project and saves the choice", async () => {
+    const server = fakeServer();
+    vi.stubGlobal("fetch", server.fetch);
+    const repo = join(dir, "repo");
+    mkdirSync(join(repo, ".claude"), { recursive: true });
+    writeFileSync(join(repo, ".claude", "settings.json"), '{"permissions": {"allow": ["Read"]}}');
+    vi.stubEnv("CLAUDE_PROJECT_DIR", repo);
+    await handle(event("SessionStart", { source: "startup" }), { fetch: server.fetch });
+    vi.stubEnv("CLAUDE_CODE_SESSION_ID", "s1");
+
+    const output = await project(["Lending", "team", "--save", "team"]);
+
+    expect(output).toContain("This session now records to Lending team.");
+    expect(server.requests.filter((r) => r.path === "/exec/traces").map((r) => r.body.project_name)).toEqual(["my-repo", "Lending team"]);
+    expect(server.paths()).toContain("/complete");
+    expect(JSON.parse(readFileSync(join(repo, ".claude", "settings.json"), "utf8"))).toEqual({
+      permissions: { allow: ["Read"] }, env: { SOVARA_PROJECT: "Lending team" },
+    });
+    const state = load("s1")!;
+    expect([state.project, state.project_source, state.input_set]).toEqual(["Lending team", "switched in this session", false]);
+    expect(await project(["--name"])).toBe("Lending team");
+    await expect(project(["x", "--save", "everywhere"])).rejects.toBeInstanceOf(UsageError);
+    vi.unstubAllGlobals();
+  });
+
+  it("lets a saved project win in Claude Code's order", () => {
+    vi.stubEnv("CLAUDE_PROJECT_DIR", dir);
+    vi.stubEnv("SOVARA_PROJECT", "From env");
+    mkdirSync(join(dir, ".claude"));
+    const save = (name: string, value: string) =>
+      writeFileSync(join(dir, ".claude", name), JSON.stringify({ env: { SOVARA_PROJECT: value } }));
+
+    expect(projectChoice({ cwd: dir })).toEqual(["From env", "the SOVARA_PROJECT environment variable"]);
+    save("settings.json", "Team");
+    expect(projectChoice({ cwd: dir })).toEqual(["Team", ".claude/settings.json"]);
+    save("settings.local.json", "Mine");
+    expect(projectChoice({ cwd: dir })).toEqual(["Mine", ".claude/settings.local.json"]);
+  });
+});

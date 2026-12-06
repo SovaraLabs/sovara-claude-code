@@ -35,8 +35,18 @@ Sessions are recorded to the Sovara project named after the Git repository
 project. Outside a repository, the project is named after the folder you start
 Claude Code in. Repositories with the same name share a project unless you choose one.
 
-To choose the project for everyone on the repository, commit it to the
-repository's `.claude/settings.json`:
+See and switch the project from Claude Code:
+
+```text
+/sovara-recording:project                       # this session's project and the ones you can use
+/sovara-recording:project Lending team          # record the rest of this session there
+/sovara-recording:project Lending team --save team
+```
+
+`--save` keeps the choice for new sessions: `local` for you in this repository
+(`.claude/settings.local.json`), `team` for everyone on it (`.claude/settings.json`;
+commit it) and `user` for all your repositories (`~/.claude/settings.json`). The
+command sets `SOVARA_PROJECT` in that file, which you can also edit yourself:
 
 ```json
 {
@@ -46,17 +56,31 @@ repository's `.claude/settings.json`:
 }
 ```
 
-Use `.claude/settings.local.json` for a personal choice, or set `SOVARA_PROJECT`
-in your environment.
+A personal setting wins over the team's, and both win over your user settings and
+environment.
 
 ## Using your team's knowledge
 
 Store business rules and expert guidance as lessons in Sovara, including when
 they should apply. Lessons that apply to a prompt are added to it automatically.
-When a task turns to a different question, Claude can look up lessons for it with:
 
-```sh
-sovara-claude-code lessons "How do we calculate adjusted EBITDA?"
+| Command | What it does |
+| --- | --- |
+| `/sovara-recording:status` | The session's project, links to it and to this session's trace, and how many prompts got lessons |
+| `/sovara-recording:lessons <question>` | Your team's lessons for a question |
+| `/sovara-recording:remember <rule>` | Saves a rule or correction as a lesson proposal for your team to review |
+| `/sovara-recording:issue [number]` | Works on one of the project's Sovara issues, or lists the open ones |
+| `/sovara-recording:project [name]` | Shows or switches the project (see above) |
+
+Claude can also look up lessons on its own when a task turns to a new question,
+with `sovara-claude-code lessons "<question>"`.
+
+To see the project in Claude Code's status line, add this to your settings:
+
+```json
+{
+  "statusLine": { "type": "command", "command": "sovara-claude-code statusline" }
+}
 ```
 
 Recorded sessions show each prompt, tool call and reply with the model, token

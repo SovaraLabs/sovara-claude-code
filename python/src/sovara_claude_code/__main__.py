@@ -1,7 +1,7 @@
 """Command line for the Claude Code plugin.
 
-``sovara-claude-code hook`` reads one Claude Code hook event from stdin.
-``sovara-claude-code lessons QUESTION`` prints the lessons for a question in the current session.
+``sovara-claude-code hook`` reads one Claude Code hook event from stdin. The other commands are
+for people and Claude: ``status``, ``project``, ``lessons`` and ``statusline``.
 """
 
 from __future__ import annotations
@@ -9,9 +9,17 @@ from __future__ import annotations
 import json
 import sys
 
+from sovara_claude_code import _commands
 from sovara_claude_code._hooks import handle, lessons
 
-USAGE = 'usage: sovara-claude-code hook | sovara-claude-code lessons "<question>"'
+USAGE = """usage: sovara-claude-code <command>
+
+  status                                  the session's project, trace link and lessons
+  project                                 the current project and the ones you can use
+  project NAME [--save local|team|user]   record this session to NAME; --save keeps it
+  lessons QUESTION                        lessons for a question, in this session
+  statusline                              a short status for Claude Code's status line
+  hook                                    run by the plugin's hooks"""
 
 
 def _hook() -> int:
@@ -26,11 +34,29 @@ def _hook() -> int:
     return 0
 
 
-def _lessons(question: str) -> int:
+def _statusline() -> int:
     try:
-        print(lessons(question))
+        event = json.loads(sys.stdin.read() or "{}")
+    except ValueError:
+        event = {}
+    print(_commands.statusline(event if isinstance(event, dict) else {}))
+    return 0
+
+
+def _run(command: str, args: list[str]) -> int:
+    """Run a command that talks to the person; print its result, or its error and exit 1."""
+    try:
+        if command == "status":
+            print(_commands.status())
+        elif command == "project":
+            print(_commands.project(args))
+        else:
+            print(lessons(" ".join(args).strip()))
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
     except Exception as exc:
-        print(f"Sovara could not retrieve lessons ({type(exc).__name__}).", file=sys.stderr)
+        print(f"Sovara could not complete `{command}` ({type(exc).__name__}).", file=sys.stderr)
         return 1
     return 0
 
@@ -38,11 +64,13 @@ def _lessons(question: str) -> int:
 def main(argv: list[str] | None = None) -> int:
     """Run the command named by the arguments."""
     args = sys.argv[1:] if argv is None else argv
+    command, rest = (args[0], args[1:]) if args else ("", [])
     if args == ["hook"]:
         return _hook()
-    question = " ".join(args[1:]).strip()
-    if args[:1] == ["lessons"] and question:
-        return _lessons(question)
+    if args == ["statusline"]:
+        return _statusline()
+    if command in ("status", "project") or (command == "lessons" and " ".join(rest).strip()):
+        return _run(command, rest)
     print(USAGE, file=sys.stderr)
     # Not 2: Claude Code treats a hook's exit code 2 as blocking.
     return 1

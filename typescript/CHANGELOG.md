@@ -8,6 +8,12 @@
   for another question with `sovara-claude-code lessons "<question>"`.
 - The trace's input is the session's first prompt and its output the latest reply.
 - Each reply's model step records the model and the turn's token usage from the transcript.
+- Slash commands: `/sovara-recording:status`, `:project` (show, switch and `--save` the project),
+  `:lessons`, `:remember` (save a correction as a lesson proposal, linked to the session's trace)
+  and `:issue` (work on a Sovara issue). `sovara-claude-code statusline` shows the project in
+  Claude Code's status line.
+- The project can be saved in Claude Code's settings for you, your team or all your repositories.
+- The plugin's own commands get no lessons, and a resumed session keeps its trace input.
 - Behavior change: the default project is the Git repository's name, the same for everyone who
   clones it, instead of the folder's. A folder named differently from its repository now records
   to the repository's project; set `SOVARA_PROJECT` (for example in `.claude/settings.json`) to

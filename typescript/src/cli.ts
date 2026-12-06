@@ -2,45 +2,66 @@
 /**
  * Command line for the Claude Code plugin.
  *
- * `sovara-claude-code hook` reads one Claude Code hook event from stdin.
- * `sovara-claude-code lessons QUESTION` prints the lessons for a question in the current session.
+ * `sovara-claude-code hook` reads one Claude Code hook event from stdin. The other commands are for
+ * people and Claude: `status`, `project`, `lessons` and `statusline`.
  */
+import { project, status, statusline, UsageError } from "./commands.js";
 import { handle, lessons } from "./hooks.js";
 
-const USAGE = 'usage: sovara-claude-code hook | sovara-claude-code lessons "<question>"';
+const USAGE = `usage: sovara-claude-code <command>
+
+  status                                  the session's project, trace link and lessons
+  project                                 the current project and the ones you can use
+  project NAME [--save local|team|user]   record this session to NAME; --save keeps it
+  lessons QUESTION                        lessons for a question, in this session
+  statusline                              a short status for Claude Code's status line
+  hook                                    run by the plugin's hooks`;
+
+async function readEvent(): Promise<Record<string, unknown>> {
+  let input = "";
+  for await (const chunk of process.stdin) input += chunk;
+  try {
+    const event = JSON.parse(input || "{}");
+    return event && typeof event === "object" && !Array.isArray(event) ? event : {};
+  } catch {
+    return {};
+  }
+}
 
 /** Run a hook and print its output for Claude Code; always exits 0. */
 async function hook(): Promise<number> {
-  let input = "";
-  for await (const chunk of process.stdin) input += chunk;
-  let event: unknown;
-  try {
-    event = JSON.parse(input || "{}");
-  } catch {
-    return 0;
-  }
-  if (!event || typeof event !== "object" || Array.isArray(event)) return 0;
-  const output = await handle(event as Record<string, unknown>);
+  const event = await readEvent();
+  if (!Object.keys(event).length) return 0;
+  const output = await handle(event);
   if (output) process.stdout.write(`${output}\n`);
   return 0;
 }
 
-async function printLessons(question: string): Promise<number> {
+/** Run a command that talks to the person; print its result, or its error and exit 1. */
+async function run(command: string, args: string[]): Promise<number> {
   try {
-    process.stdout.write(`${await lessons(question)}\n`);
+    if (command === "status") process.stdout.write(`${status()}\n`);
+    else if (command === "project") process.stdout.write(`${await project(args)}\n`);
+    else process.stdout.write(`${await lessons(args.join(" ").trim())}\n`);
     return 0;
   } catch (error) {
-    const type = error instanceof Error ? error.name : typeof error;
-    console.error(`Sovara could not retrieve lessons (${type}).`);
+    if (error instanceof UsageError) console.error(error.message);
+    else console.error(`Sovara could not complete \`${command}\` (${error instanceof Error ? error.name : typeof error}).`);
     return 1;
   }
 }
 
 async function main(): Promise<number> {
   const args = process.argv.slice(2);
-  if (args.length === 1 && args[0] === "hook") return hook();
-  const question = args.slice(1).join(" ").trim();
-  if (args[0] === "lessons" && question) return printLessons(question);
+  const [command = "", ...rest] = args;
+  if (args.length === 1 && command === "hook") return hook();
+  if (args.length === 1 && command === "statusline") {
+    process.stdout.write(`${statusline(await readEvent())}\n`);
+    return 0;
+  }
+  if (command === "status" || command === "project" || (command === "lessons" && rest.join(" ").trim())) {
+    return run(command, rest);
+  }
   console.error(USAGE);
   // Not 2: Claude Code treats a hook's exit code 2 as blocking.
   return 1;

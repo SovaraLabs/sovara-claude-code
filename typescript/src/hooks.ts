@@ -6,9 +6,7 @@
  * are swallowed, and recording requests run inside withShortRetries(), which gives each up after
  * 5 s. Lesson retrieval asks the organization's helper model and gets longer.
  */
-import { execFileSync } from "node:child_process";
 import { closeSync, fstatSync, openSync, readSync, statSync } from "node:fs";
-import { basename } from "node:path";
 import {
   closeRecording,
   exportRecording,
@@ -29,6 +27,7 @@ import {
   type Usage,
 } from "@sovara/sdk";
 import { flushRecordings, jsonValue, withShortRetries } from "@sovara/sdk/integration";
+import { folderProject, projectChoice } from "./project.js";
 import { load, prune, remove, save, type SessionState } from "./state.js";
 
 export type HookEvent = { hook_event_name?: string; session_id?: string; [field: string]: unknown };
@@ -57,6 +56,8 @@ const sessionContext = (project: string) =>
 export const NO_SESSION = "Sovara is not recording this Claude Code session, so no lessons are available.";
 export const NO_SESSION_ID = "Claude Code did not pass the session ID (CLAUDE_CODE_SESSION_ID); update Claude Code.";
 export const NO_LESSONS = "No Sovara lessons apply to this question.";
+/** Prompts that run this plugin's slash commands (plugin/commands). */
+export const OWN_COMMANDS = "/sovara-recording:";
 
 /** Lesson retrieval did not finish in time. */
 export class LessonsTimeout extends Error {
@@ -65,37 +66,6 @@ export class LessonsTimeout extends Error {
 
 /** Errors meaning the recording no longer exists; an unknown write token is a 403 SovaraConfigError. */
 const LOST_RECORDING = new Set(["recording_inactive", "not_found"]);
-
-function git(cwd: string, ...args: string[]): string {
-  try {
-    return execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8", timeout: 2_000, stdio: ["ignore", "pipe", "ignore"] }).trim();
-  } catch {
-    return "";
-  }
-}
-
-/**
- * Name of the Git repository at cwd: its origin's, else its root folder's. The origin's name is
- * the same for everyone who clones it, whatever folder or worktree they work in.
- */
-function repositoryName(cwd: string): string {
-  const remote = git(cwd, "config", "--get", "remote.origin.url").replace(/\/+$/, "");
-  const name = remote.split("/").at(-1)!.split(":").at(-1)!.replace(/\.git$/, "");
-  return name || basename(git(cwd, "rev-parse", "--show-toplevel"));
-}
-
-const cwdOf = (event: HookEvent) => String(event.cwd ?? process.cwd());
-
-/** SOVARA_PROJECT, else the working folder's name: version 0.2.0's project. */
-function folderProject(event: HookEvent): string {
-  return process.env.SOVARA_PROJECT?.trim() || basename(cwdOf(event)) || "claude-code";
-}
-
-/** SOVARA_PROJECT, else the Git repository's name, else the working folder's. */
-export function projectName(event: HookEvent): string {
-  if (process.env.SOVARA_PROJECT?.trim()) return folderProject(event);
-  return repositoryName(cwdOf(event)) || folderProject(event);
-}
 
 function textMessage(role: "user" | "assistant", text: string): Message {
   return { role, content: [{ type: "text", text }] };
@@ -170,7 +140,7 @@ function usage(responses: ModelResponse[]): Usage | null {
 }
 
 /** Open a recording of the session's trace; the same session always gets the same trace. */
-function open(project: string, event: SessionEvent, options: Options): Promise<string> {
+export function open(project: string, event: { session_id: string }, options: Options): Promise<string> {
   return withShortRetries(() => openRecording({
     projectName: project,
     name: "Claude Code session",
@@ -194,8 +164,16 @@ function loadState(event: SessionEvent): ProjectState | null {
 
 /** Open the session's recording and save its state; the project is kept for the session. */
 async function newState(event: SessionEvent, options: Options): Promise<ProjectState> {
-  const project = projectName(event);
-  const state = { session: await open(project, event, options), project, turn: null, prompt: null };
+  const [project, source] = projectChoice(event);
+  const state = {
+    session: await open(project, event, options),
+    project,
+    project_source: source,
+    turn: null,
+    prompt: null,
+    // A resumed session's trace already has its input, and the server keeps the latest one.
+    input_set: event.source === "resume",
+  };
   save(event.session_id, state);
   return state;
 }
@@ -263,7 +241,12 @@ async function userPromptSubmit(event: SessionEvent, options: Options) {
   // SessionStart may not have opened the recording; the trace key is stable, so open it now.
   let state = loadState(event) ?? await newState(event, options);
   const prompt = String(event.prompt ?? "");
-  const first = state.prompt === null;
+  // The plugin's own slash commands are recorded but get no lessons and don't count. One sets the
+  // trace input only until the first real prompt replaces it.
+  const ownCommand = prompt.startsWith(OWN_COMMANDS);
+  // State from before input_set existed set the input with its first prompt.
+  const inputSet = state.input_set ?? state.prompt !== null;
+  const first = !inputSet;
   let turn: string | null;
   try {
     turn = await beginTurn(state, prompt, first, options);
@@ -279,10 +262,18 @@ async function userPromptSubmit(event: SessionEvent, options: Options) {
   // Saved before retrieving lessons, so later steps join this turn even if retrieval fails.
   // The transcript offset marks where the next model responses start; after the first turn only
   // stop() moves it, so a response written after a Stop counts toward the next reply.
-  const saved = { ...state, turn, prompt, lessons: null, transcript_offset: state.transcript_offset ?? transcriptSize(event) };
+  const saved = {
+    ...state,
+    turn,
+    prompt,
+    input_set: inputSet || !ownCommand,
+    lessons: null,
+    prompts: (state.prompts ?? 0) + (ownCommand ? 0 : 1),
+    transcript_offset: state.transcript_offset ?? transcriptSize(event),
+  };
   save(event.session_id, saved);
   let lessons = null;
-  if (prompt) {
+  if (prompt && !ownCommand) {
     try {
       lessons = await retrieve(turn ?? state.session, prompt, options, deadline);
     } catch (error) {
@@ -291,7 +282,11 @@ async function userPromptSubmit(event: SessionEvent, options: Options) {
   }
   if (!lessons) return null;
   // Kept until Stop, which records them as part of the input of the turn's model step.
-  save(event.session_id, { ...saved, lessons: { text: lessons.text, retrieval_id: lessons.retrieval_id } });
+  save(event.session_id, {
+    ...saved,
+    lessons: { text: lessons.text, retrieval_id: lessons.retrieval_id },
+    prompts_with_lessons: (saved.prompts_with_lessons ?? 0) + 1,
+  });
   return context("UserPromptSubmit", lessons.text);
 }
 

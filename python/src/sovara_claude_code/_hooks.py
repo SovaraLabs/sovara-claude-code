@@ -12,9 +12,7 @@ import contextlib
 import json
 import logging
 import os
-import subprocess
 import time
-from pathlib import Path
 from typing import Any
 
 import httpx
@@ -35,7 +33,7 @@ from sovara import (
     Usage,
 )
 from sovara.integration import flush_recordings, json_value, log_trace_io, short_retries
-from sovara_claude_code import _state
+from sovara_claude_code import _project, _state
 
 logger = logging.getLogger("sovara_claude_code")
 
@@ -58,6 +56,8 @@ NO_SESSION_ID = (
     "Claude Code did not pass the session ID (CLAUDE_CODE_SESSION_ID); update Claude Code."
 )
 NO_LESSONS = "No Sovara lessons apply to this question."
+# Prompts that run this plugin's slash commands (plugin/commands).
+OWN_COMMANDS = "/sovara-recording:"
 
 # Errors meaning the recording no longer exists. A write token the server no longer knows
 # is a SovaraConfigError with HTTP 403.
@@ -72,43 +72,6 @@ def _recording_lost(exc: Exception) -> bool:
     if isinstance(exc, sovara.SovaraConfigError):
         return exc.status_code == 403
     return isinstance(exc, sovara.RecordingError) and exc.code in _LOST_RECORDING
-
-
-def _git(cwd: str, *args: str) -> str:
-    try:
-        result = subprocess.run(
-            ["git", "-C", cwd, *args], capture_output=True, text=True, timeout=2, check=False
-        )
-    except (OSError, subprocess.SubprocessError):
-        return ""
-    return result.stdout.strip()
-
-
-def _repository_name(cwd: str) -> str:
-    """Return the name of the Git repository at cwd: its origin's, else its root folder's.
-
-    The origin's name is the same for everyone who clones it, whatever folder or worktree
-    they work in.
-    """
-    remote = _git(cwd, "config", "--get", "remote.origin.url").rstrip("/")
-    name = remote.rsplit("/", 1)[-1].rsplit(":", 1)[-1].removesuffix(".git")
-    return name or Path(_git(cwd, "rev-parse", "--show-toplevel")).name
-
-
-def _cwd(event: dict[str, Any]) -> str:
-    return str(event.get("cwd") or os.getcwd())
-
-
-def _folder_project(event: dict[str, Any]) -> str:
-    """Return SOVARA_PROJECT, else the working folder's name: version 0.2.0's project."""
-    configured = os.environ.get("SOVARA_PROJECT", "").strip()
-    return configured or Path(_cwd(event)).name or "claude-code"
-
-
-def project_name(event: dict[str, Any]) -> str:
-    """Return SOVARA_PROJECT, else the Git repository's name, else the working folder's."""
-    configured = os.environ.get("SOVARA_PROJECT", "").strip()
-    return configured or _repository_name(_cwd(event)) or _folder_project(event)
 
 
 def _text_message(role: str, text: str) -> Message:
@@ -202,16 +165,24 @@ def _load(event: dict[str, Any]) -> dict[str, Any] | None:
     """
     state = _state.load(event["session_id"])
     if state is not None and "project" not in state:
-        state = {**state, "project": _folder_project(event)}
+        state = {**state, "project": _project.folder_project(event)}
         _state.save(event["session_id"], state)
     return state
 
 
 def _new_state(event: dict[str, Any], http_client: httpx.Client | None) -> dict[str, Any]:
     """Open the session's recording and return its state; the project is kept for the session."""
-    project = project_name(event)
+    project, source = _project.project_choice(event)
     session = _open(project, event, http_client)
-    state = {"session": session, "project": project, "turn": None, "prompt": None}
+    state = {
+        "session": session,
+        "project": project,
+        "project_source": source,
+        "turn": None,
+        "prompt": None,
+        # A resumed session's trace already has its input, and the server keeps the latest one.
+        "input_set": event.get("source") == "resume",
+    }
     _state.save(event["session_id"], state)
     return state
 
@@ -283,7 +254,12 @@ def user_prompt_submit(
     # SessionStart may not have opened the recording; the trace key is stable, so open it now.
     state = _load(event) or _new_state(event, http_client)
     prompt = str(event.get("prompt") or "")
-    first = state["prompt"] is None
+    # The plugin's own slash commands are recorded but get no lessons and don't count. One sets
+    # the trace input only until the first real prompt replaces it.
+    own_command = prompt.startswith(OWN_COMMANDS)
+    # State from before input_set existed set the input with its first prompt.
+    input_set = state.get("input_set", state.get("prompt") is not None)
+    first = not input_set
     try:
         turn = _start_turn(state["session"], prompt, first, http_client)
     except (sovara.RecordingError, sovara.SovaraConfigError) as exc:
@@ -296,12 +272,21 @@ def user_prompt_submit(
     # Saved before retrieving lessons, so later steps join this turn even if retrieval fails.
     # The transcript offset marks where the next model responses start; after the first turn
     # only stop() moves it, so a response written after a Stop counts toward the next reply.
-    state = {**state, "turn": turn, "prompt": prompt, "lessons": None}
+    prompts = int(state.get("prompts") or 0) + (not own_command)
+    state = {
+        **state,
+        "turn": turn,
+        "prompt": prompt,
+        "input_set": input_set or not own_command,
+        "lessons": None,
+        "prompts": prompts,
+    }
     state.setdefault("transcript_offset", _transcript_size(event))
     _state.save(session_id, state)
     try:
         handle = turn or state["session"]
-        lessons = _retrieve(handle, prompt, http_client, deadline) if prompt else None
+        wanted = prompt and not own_command
+        lessons = _retrieve(handle, prompt, http_client, deadline) if wanted else None
     except (sovara.RecordingError, LessonsTimeout):
         lessons = None
     if lessons is None:
@@ -309,7 +294,11 @@ def user_prompt_submit(
     # Kept until Stop, which records them as part of the input of the turn's model step.
     _state.save(
         session_id,
-        {**state, "lessons": {"text": lessons.text, "retrieval_id": lessons.retrieval_id}},
+        {
+            **state,
+            "lessons": {"text": lessons.text, "retrieval_id": lessons.retrieval_id},
+            "prompts_with_lessons": int(state.get("prompts_with_lessons") or 0) + 1,
+        },
     )
     return _context("UserPromptSubmit", lessons.text)
 

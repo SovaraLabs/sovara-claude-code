@@ -15,6 +15,13 @@ export type SessionState = {
   session: string;
   /** The Sovara project the session records to; absent in state written by older versions. */
   project?: string;
+  /** Where the project came from, e.g. ".claude/settings.json" or "switched in this session". */
+  project_source?: string;
+  /** Whether the trace input is set; absent in state written by older versions. */
+  input_set?: boolean;
+  /** Prompts in this session, and how many of them got lessons; the plugin's commands aside. */
+  prompts?: number;
+  prompts_with_lessons?: number;
   turn: string | null;
   prompt: string | null;
   /** Lessons added to the current turn's prompt, recorded with its model step. */

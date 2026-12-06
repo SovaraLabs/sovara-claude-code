@@ -1,6 +1,7 @@
 """A Claude Code session recorded through its hooks, against a fake exec server."""
 
 import json
+import re
 import subprocess
 import time
 
@@ -426,3 +427,103 @@ def test_the_lessons_command_retrieves_in_the_current_session(
     fake.failing_lessons = True
     assert main(["lessons", "Anything?"]) == 1
     assert main(["lessons"]) == 1
+
+
+def test_the_plugins_own_commands_get_no_lessons_and_dont_count(server):
+    fake, client = server
+    handle(_event("SessionStart", source="startup"), client)
+
+    assert handle(_event("UserPromptSubmit", prompt="/sovara-recording:status"), client) is None
+    handle(_event("UserPromptSubmit", prompt="Fix the build"), client)
+
+    assert fake.paths().count("/lesson-retrievals") == 1
+    inputs = [b["payload"]["trace_input"] for p, b in fake.requests if p == "/exec/log-fields"]
+    # The command is the input only until the first real prompt replaces it.
+    assert inputs == ["/sovara-recording:status", "Fix the build"]
+    state = _state.load("s1")
+    assert (state["prompts"], state["prompts_with_lessons"]) == (1, 1)
+
+
+def test_a_resumed_session_keeps_its_trace_input(server):
+    fake, client = server
+    handle(_event("SessionStart", source="resume"), client)
+    handle(_event("UserPromptSubmit", prompt="And one more thing"), client)
+    assert "/exec/log-fields" not in fake.paths()
+
+
+def test_status_shows_the_project_its_source_and_the_trace(server, monkeypatch, capsys):
+    fake, client = server
+    monkeypatch.setenv("SOVARA_PROJECT", "Lending team")
+    handle(_event("SessionStart", source="startup"), client)
+    handle(_event("UserPromptSubmit", prompt="hi"), client)
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "s1")
+
+    assert main(["status"]) == 0
+    # The links start with the exec server's URL, which the SDK reads at import.
+    out = capsys.readouterr().out
+    lines = re.sub(r"https?://[^/\s]+/project/", "<server>/project/", out).splitlines()
+    assert lines == [
+        "Sovara project: Lending team (from the SOVARA_PROJECT environment variable)",
+        "Project page: <server>/project/project-1",
+        "This session's trace: <server>/project/project-1/trace/trace-1",
+        "Lessons added to 1 of 1 prompts in this session.",
+        "Switch project: /sovara-recording:project <name> [--save local|team|user]",
+    ]
+    statusline = json.dumps({"session_id": "s1"})
+    monkeypatch.setattr("sys.stdin", __import__("io").StringIO(statusline))
+    assert main(["statusline"]) == 0
+    assert capsys.readouterr().out.strip() == "Sovara: Lending team · lessons on 1/1 prompts"
+
+
+def test_project_switches_the_session_and_saves_the_choice(
+    server, own_clients, tmp_path, monkeypatch, capsys
+):
+    fake, client = server
+    repo = tmp_path / "repo"
+    (repo / ".claude").mkdir(parents=True)
+    (repo / ".claude" / "settings.json").write_text('{"permissions": {"allow": ["Read"]}}')
+    monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(repo))
+    handle(_event("SessionStart", source="startup"), client)
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "s1")
+
+    assert main(["project", "Lending", "team", "--save", "team"]) == 0
+    out = capsys.readouterr().out
+    assert "This session now records to Lending team." in out
+    opened = [body["project_name"] for path, body in fake.requests if path == "/exec/traces"]
+    assert opened == ["my-repo", "Lending team"]
+    assert "/complete" in fake.paths()  # the first recording is closed
+    settings = json.loads((repo / ".claude" / "settings.json").read_text())
+    assert settings == {
+        "permissions": {"allow": ["Read"]},
+        "env": {"SOVARA_PROJECT": "Lending team"},
+    }
+    state = _state.load("s1")
+    assert (state["project"], state["project_source"], state["input_set"]) == (
+        "Lending team",
+        "switched in this session",
+        False,
+    )
+    assert main(["project", "--name"]) == 0
+    assert capsys.readouterr().out.strip() == "Lending team"
+    assert main(["project", "x", "--save", "everywhere"]) == 1
+
+
+def test_a_saved_project_wins_in_claude_codes_order(tmp_path, monkeypatch):
+    from sovara_claude_code._project import project_choice
+
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(tmp_path))
+    monkeypatch.setenv("SOVARA_PROJECT", "From env")
+    (tmp_path / ".claude").mkdir()
+
+    def save(name: str, project: str) -> None:
+        (tmp_path / ".claude" / name).write_text(json.dumps({"env": {"SOVARA_PROJECT": project}}))
+
+    assert project_choice({"cwd": str(tmp_path)}) == (
+        "From env",
+        "the SOVARA_PROJECT environment variable",
+    )
+    save("settings.json", "Team")
+    assert project_choice({"cwd": str(tmp_path)}) == ("Team", ".claude/settings.json")
+    save("settings.local.json", "Mine")
+    assert project_choice({"cwd": str(tmp_path)}) == ("Mine", ".claude/settings.local.json")
