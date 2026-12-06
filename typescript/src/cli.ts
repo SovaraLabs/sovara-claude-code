@@ -5,14 +5,14 @@
  * `sovara-claude-code hook` reads one Claude Code hook event from stdin. The other commands are for
  * people and Claude: `status`, `project`, `lessons` and `statusline`.
  */
-import { project, status, statusline, UsageError } from "./commands.js";
-import { handle, lessons } from "./hooks.js";
+import { statusline } from "./statusline.js";
 
 const USAGE = `usage: sovara-claude-code <command>
 
   status                                  the session's project, trace link and lessons
   project                                 the current project and the ones you can use
-  project NAME [--save local|team|user]   record this session to NAME; --save keeps it
+  project NAME [--save local|team|user] [--create]
+                                          record this session to NAME; --save keeps it
   lessons QUESTION                        lessons for a question, in this session
   statusline                              a short status for Claude Code's status line
   hook                                    run by the plugin's hooks`;
@@ -32,6 +32,7 @@ async function readEvent(): Promise<Record<string, unknown>> {
 async function hook(): Promise<number> {
   const event = await readEvent();
   if (!Object.keys(event).length) return 0;
+  const { handle } = await import("./hooks.js");
   const output = await handle(event);
   if (output) process.stdout.write(`${output}\n`);
   return 0;
@@ -39,6 +40,9 @@ async function hook(): Promise<number> {
 
 /** Run a command that talks to the person; print its result, or its error and exit 1. */
 async function run(command: string, args: string[]): Promise<number> {
+  // Loaded here, so the status line, which Claude Code runs on every refresh, doesn't load the SDK.
+  const { project, status, UsageError } = await import("./commands.js");
+  const { lessons } = await import("./hooks.js");
   try {
     if (command === "status") process.stdout.write(`${status()}\n`);
     else if (command === "project") process.stdout.write(`${await project(args)}\n`);

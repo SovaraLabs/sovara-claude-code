@@ -105,7 +105,7 @@ def _list(current: str | None) -> list[str]:
         marker = "*" if name == current else " "
         traces = int(project.get("num_traces") or 0)
         lines.append(f" {marker} {name}  ({traces} trace{'' if traces == 1 else 's'})")
-    lines.append("A name that doesn't exist yet creates the project on first use.")
+    lines.append("Switch with: /sovara-recording:project <name>; add --create for a new project.")
     return lines
 
 
@@ -133,23 +133,42 @@ def _switch(session_id: str, state: dict[str, Any], project: str) -> dict[str, A
     return switched
 
 
+def _check_exists(name: str) -> None:
+    """Refuse a name that isn't one of the user's projects, so a typo doesn't create a project.
+
+    Raises:
+        ValueError: The CLI lists the user's projects and the name isn't one of them.
+    """
+    projects = accessible_projects()
+    if projects is None:
+        return  # Without the CLI the name can't be checked; the server creates it if needed.
+    names = [str(p.get("name", "")) for p in projects]
+    if name in names:
+        return
+    close = [n for n in names if n.lower() == name.lower()]
+    hint = f" Did you mean {close[0]}?" if close else ""
+    raise ValueError(f"No project named {name}.{hint} Add --create to make a new one.")
+
+
 def project(args: list[str], cwd: str | None = None) -> str:
     """Show the current project and the others, or switch to one and optionally save the choice.
 
-    ``args`` is ``[NAME ...] [--save local|team|user]``, where a name may contain spaces, or
-    ``--name`` to print only the project's name.
+    ``args`` is ``[NAME ...] [--save local|team|user] [--create]``, where a name may contain
+    spaces and ``--create`` allows a project that doesn't exist yet, or ``--name`` to print only
+    the project's name.
 
     Raises:
-        ValueError: The arguments are invalid.
+        ValueError: The arguments are invalid or name no project (see _check_exists()).
         SovaraConfigError: The server rejected the new recording.
         RecordingError: The server could not open the new recording.
     """
     cwd = cwd or os.getcwd()
     session_id = _session_id()
     state = _state.load(session_id) if session_id else None
+    current = state.get("project") if state else None
     if args == ["--name"]:
         # The project a session here records to: this session's, else a new session's.
-        return state["project"] if state else project_choice({"cwd": cwd})[0]
+        return current or project_choice({"cwd": cwd})[0]
     scope = None
     if "--save" in args:
         at = args.index("--save")
@@ -157,17 +176,24 @@ def project(args: list[str], cwd: str | None = None) -> str:
         if scope not in SAVE_SCOPES:
             raise ValueError("--save takes local, team or user.")
         args = args[:at] + args[at + 2 :]
+    create = "--create" in args
+    args = [arg for arg in args if arg != "--create"]
+    unknown = [arg for arg in args if arg.startswith("--")]
+    if unknown:
+        raise ValueError(f"Unknown option {unknown[0]}; use --save local|team|user or --create.")
     name = " ".join(args).strip()
     if not name:
-        if state:
-            current, source = state["project"], state.get("project_source") or "an older version"
+        if current:
+            source = state.get("project_source") or "an older version"
             head = f"This session records to: {current} (from {source})"
         else:
             current, source = project_choice({"cwd": cwd})
             head = f"New sessions here record to: {current} (from {source})"
         return "\n".join([head, *_list(current)])
+    if name != current and not create:
+        _check_exists(name)
     lines = []
-    if state is not None and state.get("project") != name:
+    if state is not None and current != name:
         state = _switch(session_id, state, name)
         lines.append(f"This session now records to {name}.")
         url = trace_url(state)
@@ -181,16 +207,3 @@ def project(args: list[str], cwd: str | None = None) -> str:
     elif state is None:
         lines.append("No recorded session to switch; add --save local|team|user to keep it.")
     return "\n".join(lines)
-
-
-def statusline(event: dict[str, Any]) -> str:
-    """Return a short status for Claude Code's status line; reads no network."""
-    session_id = str(event.get("session_id") or "")
-    try:
-        state = _state.load(session_id) if session_id else None
-    except ValueError:
-        state = None
-    if state is None:
-        return "Sovara: not recording"
-    added = state.get("prompts_with_lessons", 0)
-    return f"Sovara: {state.get('project')} · lessons on {added}/{state.get('prompts', 0)} prompts"

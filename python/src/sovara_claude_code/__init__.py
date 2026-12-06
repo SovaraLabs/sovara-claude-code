@@ -4,6 +4,15 @@ Claude Code runs ``sovara-claude-code hook`` for each hook event (see the plugin
 package's ``plugin/`` directory). ``handle(event)`` is the same entry point for tests.
 """
 
-from sovara_claude_code._hooks import handle
+from typing import Any
 
 __all__ = ["handle"]
+
+
+def __getattr__(name: str) -> Any:
+    # Imported on first use, so `sovara-claude-code statusline` doesn't load the SDK.
+    if name == "handle":
+        from sovara_claude_code._hooks import handle
+
+        return handle
+    raise AttributeError(name)

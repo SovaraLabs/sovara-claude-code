@@ -9,14 +9,12 @@ from __future__ import annotations
 import json
 import sys
 
-from sovara_claude_code import _commands
-from sovara_claude_code._hooks import handle, lessons
-
 USAGE = """usage: sovara-claude-code <command>
 
   status                                  the session's project, trace link and lessons
   project                                 the current project and the ones you can use
-  project NAME [--save local|team|user]   record this session to NAME; --save keeps it
+  project NAME [--save local|team|user] [--create]
+                                          record this session to NAME; --save keeps it
   lessons QUESTION                        lessons for a question, in this session
   statusline                              a short status for Claude Code's status line
   hook                                    run by the plugin's hooks"""
@@ -24,6 +22,8 @@ USAGE = """usage: sovara-claude-code <command>
 
 def _hook() -> int:
     """Run a hook and print its output for Claude Code; always exits 0."""
+    from sovara_claude_code._hooks import handle
+
     try:
         event = json.loads(sys.stdin.read() or "{}")
     except ValueError:
@@ -35,16 +35,22 @@ def _hook() -> int:
 
 
 def _statusline() -> int:
+    # Imports only the state file reader: Claude Code runs this on every status refresh.
+    from sovara_claude_code._statusline import statusline
+
     try:
         event = json.loads(sys.stdin.read() or "{}")
     except ValueError:
         event = {}
-    print(_commands.statusline(event if isinstance(event, dict) else {}))
+    print(statusline(event if isinstance(event, dict) else {}))
     return 0
 
 
 def _run(command: str, args: list[str]) -> int:
     """Run a command that talks to the person; print its result, or its error and exit 1."""
+    from sovara_claude_code import _commands
+    from sovara_claude_code._hooks import lessons
+
     try:
         if command == "status":
             print(_commands.status())

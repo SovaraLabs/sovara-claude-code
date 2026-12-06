@@ -41,7 +41,7 @@ type Handler = (event: SessionEvent, options: Options) => Promise<string | null>
  * Lesson retrieval, retries included, ends this long after the hook starts, which leaves room in
  * the 30 s Claude Code gives UserPromptSubmit (hooks/hooks.json).
  */
-export const LESSONS_TIMEOUT_MS = 20_000;
+export const LESSONS_TIMEOUT_MS = 18_000; // Same in python/src/sovara_claude_code/_hooks.py.
 /** How long a hook waits, before exiting, for reports the SDK sends in the background. */
 const FLUSH_MS = 5_000;
 
@@ -56,8 +56,17 @@ const sessionContext = (project: string) =>
 export const NO_SESSION = "Sovara is not recording this Claude Code session, so no lessons are available.";
 export const NO_SESSION_ID = "Claude Code did not pass the session ID (CLAUDE_CODE_SESSION_ID); update Claude Code.";
 export const NO_LESSONS = "No Sovara lessons apply to this question.";
-/** Prompts that run this plugin's slash commands (plugin/commands). */
-export const OWN_COMMANDS = "/sovara-recording:";
+/**
+ * This plugin's informational slash commands (plugin/commands), typed with or without the plugin's
+ * prefix. /issue and /remember are real tasks and are treated like any prompt.
+ */
+const INFO_COMMANDS = new Set(["status", "project", "lessons"]);
+
+/** Whether the prompt runs one of this plugin's informational slash commands. */
+export function infoCommand(prompt: string): boolean {
+  const name = prompt.trim().split(/\s+/, 1)[0] ?? "";
+  return name.startsWith("/") && INFO_COMMANDS.has(name.replace(/^\/(sovara-recording:)?/, ""));
+}
 
 /** Lesson retrieval did not finish in time. */
 export class LessonsTimeout extends Error {
@@ -241,9 +250,9 @@ async function userPromptSubmit(event: SessionEvent, options: Options) {
   // SessionStart may not have opened the recording; the trace key is stable, so open it now.
   let state = loadState(event) ?? await newState(event, options);
   const prompt = String(event.prompt ?? "");
-  // The plugin's own slash commands are recorded but get no lessons and don't count. One sets the
-  // trace input only until the first real prompt replaces it.
-  const ownCommand = prompt.startsWith(OWN_COMMANDS);
+  // The plugin's informational commands are recorded but get no lessons and don't count. One sets
+  // the trace input only until the first real prompt replaces it.
+  const ownCommand = infoCommand(prompt);
   // State from before input_set existed set the input with its first prompt.
   const inputSet = state.input_set ?? state.prompt !== null;
   const first = !inputSet;
@@ -355,7 +364,8 @@ async function stop(event: SessionEvent, options: Options) {
     status: "success",
     output: { message: textMessage("assistant", reply), usage: usage(responses) },
   };
-  await record(state, call, outcome, options, execution, reply);
+  // A command's output, such as /status, isn't the session's result.
+  await record(state, call, outcome, options, execution, infoCommand(state.prompt ?? "") ? undefined : reply);
   // A retrieval belongs to one step, and a later reply in the turn counts only new responses.
   save(event.session_id, { ...state, lessons: null, transcript_offset: end });
   return null;

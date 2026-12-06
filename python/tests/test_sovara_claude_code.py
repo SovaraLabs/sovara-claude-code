@@ -527,3 +527,33 @@ def test_a_saved_project_wins_in_claude_codes_order(tmp_path, monkeypatch):
     assert project_choice({"cwd": str(tmp_path)}) == ("Team", ".claude/settings.json")
     save("settings.local.json", "Mine")
     assert project_choice({"cwd": str(tmp_path)}) == ("Mine", ".claude/settings.local.json")
+
+
+def test_task_commands_get_lessons_and_info_replies_are_not_the_output(server):
+    fake, client = server
+    handle(_event("SessionStart", source="startup"), client)
+    handle(_event("UserPromptSubmit", prompt="/sovara-recording:issue 12"), client)
+    handle(_event("Stop", last_assistant_message="Fixed issue 12."), client)
+    handle(_event("UserPromptSubmit", prompt="/status"), client)
+    handle(_event("Stop", last_assistant_message="Sovara project: my-repo"), client)
+
+    assert fake.paths().count("/lesson-retrievals") == 1
+    outputs = [
+        b["payload"].get("trace_output") for p, b in fake.requests if p == "/exec/log-fields"
+    ]
+    assert [o for o in outputs if o] == ["Fixed issue 12."]
+
+
+def test_switching_to_an_unknown_project_needs_create(server, own_clients, monkeypatch, capsys):
+    fake, client = server
+    monkeypatch.setattr(
+        "sovara_claude_code._commands.accessible_projects", lambda: [{"name": "Lending team"}]
+    )
+    handle(_event("SessionStart", source="startup"), client)
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "s1")
+
+    assert main(["project", "lending", "team"]) == 1
+    assert "Did you mean Lending team?" in capsys.readouterr().err
+    assert main(["project", "Lending", "--save=team"]) == 1
+    assert main(["project", "Brand new", "--create"]) == 0
+    assert _state.load("s1")["project"] == "Brand new"

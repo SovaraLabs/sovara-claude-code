@@ -40,7 +40,7 @@ logger = logging.getLogger("sovara_claude_code")
 # Lesson retrieval, retries included, ends this long after the hook starts. A retry's backoff (at
 # most 8 s) can begin just before, which still fits, with process start-up, in the 30 s Claude
 # Code gives UserPromptSubmit (hooks/hooks.json).
-LESSONS_TIMEOUT_SECONDS = 18.0
+LESSONS_TIMEOUT_SECONDS = 18.0  # Same in typescript/src/hooks.ts.
 # How long a hook waits, before exiting, for reports the SDK sends in the background.
 FLUSH_SECONDS = 5.0
 
@@ -56,8 +56,18 @@ NO_SESSION_ID = (
     "Claude Code did not pass the session ID (CLAUDE_CODE_SESSION_ID); update Claude Code."
 )
 NO_LESSONS = "No Sovara lessons apply to this question."
-# Prompts that run this plugin's slash commands (plugin/commands).
-OWN_COMMANDS = "/sovara-recording:"
+# This plugin's informational slash commands (plugin/commands), typed with or without the
+# plugin's prefix. /issue and /remember are real tasks and are treated like any prompt.
+INFO_COMMANDS = ("status", "project", "lessons")
+
+
+def info_command(prompt: str) -> bool:
+    """Return whether the prompt runs one of this plugin's informational slash commands."""
+    name = prompt.strip().split(maxsplit=1)[0] if prompt.strip() else ""
+    if not name.startswith("/"):
+        return False
+    return name[1:].removeprefix("sovara-recording:") in INFO_COMMANDS
+
 
 # Errors meaning the recording no longer exists. A write token the server no longer knows
 # is a SovaraConfigError with HTTP 403.
@@ -254,9 +264,9 @@ def user_prompt_submit(
     # SessionStart may not have opened the recording; the trace key is stable, so open it now.
     state = _load(event) or _new_state(event, http_client)
     prompt = str(event.get("prompt") or "")
-    # The plugin's own slash commands are recorded but get no lessons and don't count. One sets
-    # the trace input only until the first real prompt replaces it.
-    own_command = prompt.startswith(OWN_COMMANDS)
+    # The plugin's informational commands are recorded but get no lessons and don't count. One
+    # sets the trace input only until the first real prompt replaces it.
+    own_command = info_command(prompt)
     # State from before input_set existed set the input with its first prompt.
     input_set = state.get("input_set", state.get("prompt") is not None)
     first = not input_set
@@ -387,7 +397,8 @@ def stop(event: dict[str, Any], http_client: httpx.Client | None = None) -> str 
         SuccessOutcome(output=output),
         http_client,
         execution=execution,
-        trace_output=reply,
+        # A command's output, such as /status, isn't the session's result.
+        trace_output=None if info_command(prompt) else reply,
     )
     # A retrieval belongs to one step, and a later reply in the turn counts only new responses.
     _state.save(session_id, {**state, "lessons": None, "transcript_offset": offset})

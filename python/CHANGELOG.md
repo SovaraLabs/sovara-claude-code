@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Lessons are retrieved within 20 s of the prompt, retries included, outside the short limit used
+- Lessons are retrieved within 18 s of the prompt, retries included, outside the short limit used
   for recording, so they reach prompts reliably; the plugin gives prompts 30 s.
 - At session start Claude learns that lessons arrive with each prompt, and can look up lessons
   for another question with `sovara-claude-code lessons "<question>"`.

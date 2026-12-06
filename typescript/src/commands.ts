@@ -76,8 +76,18 @@ function list(current: string | null): string[] {
     const traces = Number(project.num_traces) || 0;
     lines.push(` ${name === current ? "*" : " "} ${name}  (${traces} trace${traces === 1 ? "" : "s"})`);
   }
-  lines.push("A name that doesn't exist yet creates the project on first use.");
+  lines.push("Switch with: /sovara-recording:project <name>; add --create for a new project.");
   return lines;
+}
+
+/** Refuse a name that isn't one of the user's projects, so a typo doesn't create a project. */
+function checkExists(name: string): void {
+  const projects = accessibleProjects();
+  if (!projects) return; // Without the CLI the name can't be checked; the server creates it if needed.
+  const names = projects.map((p) => String(p.name ?? ""));
+  if (names.includes(name)) return;
+  const close = names.find((n) => n.toLowerCase() === name.toLowerCase());
+  throw new UsageError(`No project named ${name}.${close ? ` Did you mean ${close}?` : ""} Add --create to make a new one.`);
 }
 
 /**
@@ -100,15 +110,17 @@ async function switchProject(id: string, state: SessionState, project: string): 
 
 /**
  * Show the current project and the others, or switch to one and optionally save the choice. args
- * is `[NAME ...] [--save local|team|user]`, where a name may contain spaces, or `--name` to print
- * only the project's name. Rejects with an Error whose message is for the user on bad arguments.
+ * is `[NAME ...] [--save local|team|user] [--create]`, where a name may contain spaces and
+ * `--create` allows a project that doesn't exist yet, or `--name` to print only the project's name.
+ * Rejects with a UsageError on bad arguments or a name that isn't a project (see checkExists()).
  */
 export async function project(args: string[], cwd: string = process.cwd()): Promise<string> {
   const id = sessionId();
   let state = id ? load(id) : null;
+  const current = state?.project ?? null;
   if (args.length === 1 && args[0] === "--name") {
     // The project a session here records to: this session's, else a new session's.
-    return state?.project ?? projectChoice({ cwd })[0];
+    return current ?? projectChoice({ cwd })[0];
   }
   let scope: SaveScope | null = null;
   const at = args.indexOf("--save");
@@ -118,16 +130,21 @@ export async function project(args: string[], cwd: string = process.cwd()): Prom
     scope = value as SaveScope;
     args = [...args.slice(0, at), ...args.slice(at + 2)];
   }
+  const create = args.includes("--create");
+  args = args.filter((arg) => arg !== "--create");
+  const unknown = args.find((arg) => arg.startsWith("--"));
+  if (unknown) throw new UsageError(`Unknown option ${unknown}; use --save local|team|user or --create.`);
   const name = args.join(" ").trim();
   if (!name) {
-    const [current, source] = state?.project
-      ? [state.project, state.project_source ?? "an older version"]
+    const [shown, source] = current
+      ? [current, state?.project_source ?? "an older version"]
       : projectChoice({ cwd });
-    const head = state ? `This session records to: ${current} (from ${source})` : `New sessions here record to: ${current} (from ${source})`;
-    return [head, ...list(current)].join("\n");
+    const head = current ? `This session records to: ${shown} (from ${source})` : `New sessions here record to: ${shown} (from ${source})`;
+    return [head, ...list(shown)].join("\n");
   }
+  if (name !== current && !create) checkExists(name);
   const lines: string[] = [];
-  if (state && state.project !== name) {
+  if (state && current !== name) {
     state = await switchProject(id, state, name);
     lines.push(`This session now records to ${name}.`);
     const url = traceUrl(state);
@@ -146,16 +163,4 @@ export async function project(args: string[], cwd: string = process.cwd()): Prom
 /** Arguments the person can correct; its message is shown as is. */
 export class UsageError extends Error {
   override name = "UsageError";
-}
-
-/** A short status for Claude Code's status line; reads no network. */
-export function statusline(event: Record<string, unknown>): string {
-  let state: SessionState | null = null;
-  try {
-    state = event.session_id ? load(String(event.session_id)) : null;
-  } catch {
-    state = null;
-  }
-  if (!state) return "Sovara: not recording";
-  return `Sovara: ${state.project} · lessons on ${state.prompts_with_lessons ?? 0}/${state.prompts ?? 0} prompts`;
 }

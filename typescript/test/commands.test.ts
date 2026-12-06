@@ -2,7 +2,8 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { project, status, statusline, UsageError } from "../src/commands.js";
+import { project, status, UsageError } from "../src/commands.js";
+import { statusline } from "../src/statusline.js";
 import { handle } from "../src/hooks.js";
 import { projectChoice } from "../src/project.js";
 import { load } from "../src/state.js";
@@ -111,6 +112,31 @@ describe("plugin commands", () => {
     expect([state.project, state.project_source, state.input_set]).toEqual(["Lending team", "switched in this session", false]);
     expect(await project(["--name"])).toBe("Lending team");
     await expect(project(["x", "--save", "everywhere"])).rejects.toBeInstanceOf(UsageError);
+    vi.unstubAllGlobals();
+  });
+
+  it("gives task commands lessons and keeps info replies out of the trace output", async () => {
+    const server = fakeServer();
+    const run = (name: string, fields: Record<string, unknown>) => handle(event(name, fields), { fetch: server.fetch });
+    await run("SessionStart", { source: "startup" });
+    await run("UserPromptSubmit", { prompt: "/sovara-recording:issue 12" });
+    await run("Stop", { last_assistant_message: "Fixed issue 12." });
+    await run("UserPromptSubmit", { prompt: "/status" });
+    await run("Stop", { last_assistant_message: "Sovara project: my-repo" });
+
+    expect(server.paths().filter((p) => p === "/lesson-retrievals")).toHaveLength(1);
+    const outputs = server.requests.filter((r) => r.path === "/exec/log-fields").map((r) => r.body.payload.trace_output).filter(Boolean);
+    expect(outputs).toEqual(["Fixed issue 12."]);
+  });
+
+  it("rejects unknown options and switches to a new project with --create", async () => {
+    const server = fakeServer();
+    vi.stubGlobal("fetch", server.fetch);
+    await handle(event("SessionStart", { source: "startup" }), { fetch: server.fetch });
+    vi.stubEnv("CLAUDE_CODE_SESSION_ID", "s1");
+
+    await expect(project(["Lending", "--save=team"])).rejects.toThrow("Unknown option --save=team");
+    expect(await project(["Brand", "new", "--create"])).toContain("This session now records to Brand new.");
     vi.unstubAllGlobals();
   });
 
