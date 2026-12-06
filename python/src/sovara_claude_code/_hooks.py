@@ -40,7 +40,7 @@ logger = logging.getLogger("sovara_claude_code")
 # Lesson retrieval, retries included, ends this long after the hook starts. A retry's backoff (at
 # most 8 s) can begin just before, which still fits, with process start-up, in the 30 s Claude
 # Code gives UserPromptSubmit (hooks/hooks.json).
-LESSONS_TIMEOUT_SECONDS = 18.0  # Same in typescript/src/hooks.ts.
+LESSONS_TIMEOUT_SECONDS = 15.0  # Same in typescript/src/hooks.ts.
 # How long a hook waits, before exiting, for reports the SDK sends in the background.
 FLUSH_SECONDS = 5.0
 
@@ -180,9 +180,27 @@ def _load(event: dict[str, Any]) -> dict[str, Any] | None:
     return state
 
 
+def _reopen(
+    event: dict[str, Any], state: dict[str, Any], http_client: httpx.Client | None
+) -> dict[str, Any]:
+    """Reopen a resumed session's trace in its own project, keeping its input and counters."""
+    session = _open(state["project"], event, http_client)
+    state = {**state, "session": session, "turn": None, "closed": False}
+    _state.save(event["session_id"], state)
+    return state
+
+
+def _active(event: dict[str, Any], http_client: httpx.Client | None) -> dict[str, Any]:
+    """Return the state of the session's open recording, opening or reopening it as needed."""
+    state = _load(event)
+    if state is None:
+        return _new_state(event, http_client)
+    return _reopen(event, state, http_client) if state.get("closed") else state
+
+
 def _new_state(event: dict[str, Any], http_client: httpx.Client | None) -> dict[str, Any]:
     """Open the session's recording and return its state; the project is kept for the session."""
-    project, source = _project.project_choice(event)
+    project, source = _project.project_choice(event, in_session=True)
     session = _open(project, event, http_client)
     state = {
         "session": session,
@@ -190,7 +208,8 @@ def _new_state(event: dict[str, Any], http_client: httpx.Client | None) -> dict[
         "project_source": source,
         "turn": None,
         "prompt": None,
-        # A resumed session's trace already has its input, and the server keeps the latest one.
+        # A resumed session without state (pruned) has its input already, and the server keeps
+        # the latest one.
         "input_set": event.get("source") == "resume",
     }
     _state.save(event["session_id"], state)
@@ -204,7 +223,7 @@ def session_start(event: dict[str, Any], http_client: httpx.Client | None = None
     every SessionStart adds it again.
     """
     _state.prune()
-    state = _load(event) or _new_state(event, http_client)
+    state = _active(event, http_client)
     return _context("SessionStart", SESSION_CONTEXT.format(project=state["project"]))
 
 
@@ -262,7 +281,7 @@ def user_prompt_submit(
     deadline = time.monotonic() + LESSONS_TIMEOUT_SECONDS
     session_id = event["session_id"]
     # SessionStart may not have opened the recording; the trace key is stable, so open it now.
-    state = _load(event) or _new_state(event, http_client)
+    state = _active(event, http_client)
     prompt = str(event.get("prompt") or "")
     # The plugin's informational commands are recorded but get no lessons and don't count. One
     # sets the trace input only until the first real prompt replaces it.
@@ -406,16 +425,18 @@ def stop(event: dict[str, Any], http_client: httpx.Client | None = None) -> str 
 
 
 def session_end(event: dict[str, Any], http_client: httpx.Client | None = None) -> str | None:
-    """Close the session's recording and forget its state."""
+    """Close the session's recording, keeping its state for `claude --resume`.
+
+    A resumed session reopens its trace in the same project (see session_start()); prune()
+    forgets the state after a week.
+    """
     session_id = event["session_id"]
     state = _state.load(session_id)
-    if state is None:
+    if state is None or state.get("closed"):
         return None
-    try:
-        with short_retries():
-            sovara.close_recording(state["session"], http_client=http_client)
-    finally:
-        _state.delete(session_id)
+    _state.save(session_id, {**state, "closed": True})
+    with short_retries():
+        sovara.close_recording(state["session"], http_client=http_client)
     return None
 
 

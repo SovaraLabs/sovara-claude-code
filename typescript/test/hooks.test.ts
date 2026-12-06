@@ -142,7 +142,8 @@ describe("Claude Code hooks", () => {
     // only the responses after the previous reply.
     expect(later.execution ?? null).toBeNull();
     expect(later.outcome.value.output.usage.input_tokens).toBe(3);
-    expect(readdirSync(stateDir()).filter((n) => n.endsWith(".json"))).toEqual([]);
+    // The state stays, closed, for `claude --resume`.
+    expect(load("s1")!.closed).toBe(true);
     expect(JSON.stringify(errors.mock.calls)).not.toContain(TOKEN);
   });
 

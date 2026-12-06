@@ -1,7 +1,7 @@
 ---
 description: Work on one of your project's Sovara issues, or list the open ones
 argument-hint: "[issue number]"
-allowed-tools: Bash(sovara-claude-code project:*), Bash(sovara issues:*)
+allowed-tools: Bash(sovara-claude-code project:*), Bash(sovara issues list:*), Bash(sovara issues get:*), Bash(sovara issues comment:*)
 ---
 
 The current Sovara project:

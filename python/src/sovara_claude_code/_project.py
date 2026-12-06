@@ -54,12 +54,8 @@ def folder_project(event: dict[str, Any]) -> str:
 
 
 def _root(cwd: str) -> Path:
-    """Return the directory whose .claude folder holds project settings."""
-    configured = os.environ.get("CLAUDE_PROJECT_DIR", "").strip()
-    if configured:
-        return Path(configured)
-    top = git(cwd, "rev-parse", "--show-toplevel")
-    return Path(top or cwd)
+    """Return the directory whose .claude folder holds project settings: Claude Code's."""
+    return Path(os.environ.get("CLAUDE_PROJECT_DIR", "").strip() or cwd)
 
 
 def settings_path(scope: str, cwd: str) -> Path:
@@ -68,6 +64,9 @@ def settings_path(scope: str, cwd: str) -> Path:
         return Path.home() / ".claude" / "settings.json"
     name = "settings.local.json" if scope == "local" else "settings.json"
     return _root(cwd) / ".claude" / name
+
+
+_ENV_SOURCE = "the SOVARA_PROJECT environment variable"
 
 
 def saved_project(cwd: str) -> tuple[str, str] | None:
@@ -88,20 +87,24 @@ def saved_project(cwd: str) -> tuple[str, str] | None:
     return None
 
 
-def project_choice(event: dict[str, Any]) -> tuple[str, str]:
+def project_choice(event: dict[str, Any], *, in_session: bool = False) -> tuple[str, str]:
     """Return the project for a new session and where it comes from.
 
-    A saved SOVARA_PROJECT wins (see saved_project()), then the environment's, then the Git
-    origin's name, the repository folder's and the working folder's. Settings files are read
-    directly so the answer is the same inside and outside Claude Code.
+    SOVARA_PROJECT wins, then the Git origin's name, the repository folder's and the working
+    folder's. In a session, Claude Code has already put the winning SOVARA_PROJECT in the
+    environment, including from settings this can't see (managed settings, --settings), so the
+    environment decides and the files only name the source. Outside a session the files are
+    read in Claude Code's order (see saved_project()), then the environment.
     """
     cwd = cwd_of(event)
     saved = saved_project(cwd)
+    configured = os.environ.get("SOVARA_PROJECT", "").strip()
+    if in_session and configured:
+        return configured, saved[1] if saved and saved[0] == configured else _ENV_SOURCE
     if saved:
         return saved
-    configured = os.environ.get("SOVARA_PROJECT", "").strip()
     if configured:
-        return configured, "the SOVARA_PROJECT environment variable"
+        return configured, _ENV_SOURCE
     repository = repository_name(cwd)
     if repository:
         remote = git(cwd, "config", "--get", "remote.origin.url")

@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Lessons are retrieved within 18 s of the prompt, retries included, outside the short limit used
+- Lessons are retrieved within 15 s of the prompt, retries included, outside the short limit used
   for recording, so they reach prompts reliably; the plugin gives prompts 30 s.
 - At session start Claude learns that lessons arrive with each prompt, and can look up lessons
   for another question with `sovara-claude-code lessons "<question>"`.
@@ -13,7 +13,8 @@
   and `:issue` (work on a Sovara issue). `sovara-claude-code statusline` shows the project in
   Claude Code's status line.
 - The project can be saved in Claude Code's settings for you, your team or all your repositories.
-- The plugin's own commands get no lessons, and a resumed session keeps its trace input.
+- The informational commands get no lessons. A resumed session (`claude --resume`) reopens its
+  trace in the same project and keeps its trace input.
 - Behavior change: the default project is the Git repository's name, the same for everyone who
   clones it, instead of the folder's. A folder named differently from its repository now records
   to the repository's project; set `SOVARA_PROJECT` (for example in `.claude/settings.json`) to

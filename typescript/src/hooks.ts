@@ -28,7 +28,7 @@ import {
 } from "@sovara/sdk";
 import { flushRecordings, jsonValue, withShortRetries } from "@sovara/sdk/integration";
 import { folderProject, projectChoice } from "./project.js";
-import { load, prune, remove, save, type SessionState } from "./state.js";
+import { load, prune, save, type SessionState } from "./state.js";
 
 export type HookEvent = { hook_event_name?: string; session_id?: string; [field: string]: unknown };
 type Options = { fetch?: typeof globalThis.fetch };
@@ -41,7 +41,7 @@ type Handler = (event: SessionEvent, options: Options) => Promise<string | null>
  * Lesson retrieval, retries included, ends this long after the hook starts, which leaves room in
  * the 30 s Claude Code gives UserPromptSubmit (hooks/hooks.json).
  */
-export const LESSONS_TIMEOUT_MS = 18_000; // Same in python/src/sovara_claude_code/_hooks.py.
+export const LESSONS_TIMEOUT_MS = 15_000; // Same in python/src/sovara_claude_code/_hooks.py.
 /** How long a hook waits, before exiting, for reports the SDK sends in the background. */
 const FLUSH_MS = 5_000;
 
@@ -172,8 +172,22 @@ function loadState(event: SessionEvent): ProjectState | null {
 }
 
 /** Open the session's recording and save its state; the project is kept for the session. */
+/** Reopen a resumed session's trace in its own project, keeping its input and counters. */
+async function reopen(event: SessionEvent, state: ProjectState, options: Options): Promise<ProjectState> {
+  const reopened = { ...state, session: await open(state.project, event, options), turn: null, closed: false };
+  save(event.session_id, reopened);
+  return reopened;
+}
+
+/** The state of the session's open recording, opening or reopening it as needed. */
+async function active(event: SessionEvent, options: Options): Promise<ProjectState> {
+  const state = loadState(event);
+  if (!state) return newState(event, options);
+  return state.closed ? reopen(event, state, options) : state;
+}
+
 async function newState(event: SessionEvent, options: Options): Promise<ProjectState> {
-  const [project, source] = projectChoice(event);
+  const [project, source] = projectChoice(event, true);
   const state = {
     session: await open(project, event, options),
     project,
@@ -209,7 +223,7 @@ async function logTraceIo(project: string, field: "traceInput" | "traceOutput", 
  */
 async function sessionStart(event: SessionEvent, options: Options) {
   prune();
-  const state = loadState(event) ?? await newState(event, options);
+  const state = await active(event, options);
   return context("SessionStart", sessionContext(state.project));
 }
 
@@ -248,7 +262,7 @@ async function retrieve(handle: string, question: string, options: Options, dead
 async function userPromptSubmit(event: SessionEvent, options: Options) {
   const deadline = Date.now() + LESSONS_TIMEOUT_MS;
   // SessionStart may not have opened the recording; the trace key is stable, so open it now.
-  let state = loadState(event) ?? await newState(event, options);
+  let state = await active(event, options);
   const prompt = String(event.prompt ?? "");
   // The plugin's informational commands are recorded but get no lessons and don't count. One sets
   // the trace input only until the first real prompt replaces it.
@@ -371,14 +385,15 @@ async function stop(event: SessionEvent, options: Options) {
   return null;
 }
 
+/**
+ * Close the session's recording, keeping its state for `claude --resume`: a resumed session reopens
+ * its trace in the same project (see sessionStart()), and prune() forgets the state after a week.
+ */
 async function sessionEnd(event: SessionEvent, options: Options) {
   const state = load(event.session_id);
-  if (!state) return null;
-  try {
-    await withShortRetries(() => closeRecording(state.session, { fetch: options.fetch }));
-  } finally {
-    remove(event.session_id);
-  }
+  if (!state || state.closed) return null;
+  save(event.session_id, { ...state, closed: true });
+  await withShortRetries(() => closeRecording(state.session, { fetch: options.fetch }));
   return null;
 }
 

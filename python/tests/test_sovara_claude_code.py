@@ -211,7 +211,8 @@ def test_a_session_is_recorded_with_lessons_tools_and_the_reply(server, tmp_path
     # only the responses after the previous reply.
     assert later["execution"] is None
     assert later["outcome"]["value"]["output"]["usage"]["input_tokens"] == 3
-    assert list(_state.state_dir().glob("*.json")) == []
+    # The state stays, closed, for `claude --resume`.
+    assert _state.load("s1")["closed"] is True
     assert TOKEN not in caplog.text
 
 
@@ -557,3 +558,23 @@ def test_switching_to_an_unknown_project_needs_create(server, own_clients, monke
     assert main(["project", "Lending", "--save=team"]) == 1
     assert main(["project", "Brand new", "--create"]) == 0
     assert _state.load("s1")["project"] == "Brand new"
+
+
+def test_a_resumed_session_reopens_its_trace_in_its_own_project(server, own_clients, monkeypatch):
+    fake, client = server
+    monkeypatch.setattr(
+        "sovara_claude_code._commands.accessible_projects", lambda: [{"name": "Lending team"}]
+    )
+    handle(_event("SessionStart", source="startup"), client)
+    handle(_event("UserPromptSubmit", prompt="Fix the build"), client)
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "s1")
+    assert main(["project", "Lending", "team"]) == 0
+    handle(_event("SessionEnd", reason="exit"), client)
+
+    handle(_event("SessionStart", source="resume"), client)
+    handle(_event("UserPromptSubmit", prompt="One more thing"), client)
+
+    opened = [body["project_name"] for path, body in fake.requests if path == "/exec/traces"]
+    assert opened == ["my-repo", "Lending team", "Lending team"]
+    state = _state.load("s1")
+    assert (state["closed"], state["prompts"]) == (False, 2)

@@ -140,6 +140,24 @@ describe("plugin commands", () => {
     vi.unstubAllGlobals();
   });
 
+  it("reopens a resumed session's trace in its own project", async () => {
+    const server = fakeServer();
+    vi.stubGlobal("fetch", server.fetch);
+    await handle(event("SessionStart", { source: "startup" }), { fetch: server.fetch });
+    await handle(event("UserPromptSubmit", { prompt: "Fix the build" }), { fetch: server.fetch });
+    vi.stubEnv("CLAUDE_CODE_SESSION_ID", "s1");
+    await project(["Lending", "team", "--create"]);
+    await handle(event("SessionEnd", { reason: "exit" }), { fetch: server.fetch });
+
+    await handle(event("SessionStart", { source: "resume" }), { fetch: server.fetch });
+    await handle(event("UserPromptSubmit", { prompt: "One more thing" }), { fetch: server.fetch });
+
+    const opened = server.requests.filter((r) => r.path === "/exec/traces").map((r) => r.body.project_name);
+    expect(opened).toEqual(["my-repo", "Lending team", "Lending team"]);
+    expect([load("s1")!.closed, load("s1")!.prompts]).toEqual([false, 2]);
+    vi.unstubAllGlobals();
+  });
+
   it("lets a saved project win in Claude Code's order", () => {
     vi.stubEnv("CLAUDE_PROJECT_DIR", dir);
     vi.stubEnv("SOVARA_PROJECT", "From env");

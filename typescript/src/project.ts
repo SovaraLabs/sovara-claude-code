@@ -43,9 +43,9 @@ export function folderProject(event: Record<string, unknown>): string {
   return process.env.SOVARA_PROJECT?.trim() || basename(cwdOf(event)) || "claude-code";
 }
 
-/** The directory whose .claude folder holds project settings. */
+/** The directory whose .claude folder holds project settings: Claude Code's. */
 function root(cwd: string): string {
-  return process.env.CLAUDE_PROJECT_DIR?.trim() || git(cwd, "rev-parse", "--show-toplevel") || cwd;
+  return process.env.CLAUDE_PROJECT_DIR?.trim() || cwd;
 }
 
 /** The Claude Code settings file of a save scope. */
@@ -76,18 +76,23 @@ export function savedProject(cwd: string): [string, string] | null {
   return null;
 }
 
+const ENV_SOURCE = "the SOVARA_PROJECT environment variable";
+
 /**
- * The project for a new session and where it comes from. A saved SOVARA_PROJECT wins (see
- * savedProject()), then the environment's, then the Git origin's name, the repository folder's and
- * the working folder's. Settings files are read directly so the answer is the same inside and
- * outside Claude Code.
+ * The project for a new session and where it comes from: SOVARA_PROJECT, then the Git origin's
+ * name, the repository folder's and the working folder's. In a session, Claude Code has already
+ * put the winning SOVARA_PROJECT in the environment, including from settings this can't see
+ * (managed settings, --settings), so the environment decides and the files only name the source.
+ * Outside a session the files are read in Claude Code's order (see savedProject()), then the
+ * environment.
  */
-export function projectChoice(event: Record<string, unknown>): [string, string] {
+export function projectChoice(event: Record<string, unknown>, inSession = false): [string, string] {
   const cwd = cwdOf(event);
   const saved = savedProject(cwd);
-  if (saved) return saved;
   const configured = process.env.SOVARA_PROJECT?.trim();
-  if (configured) return [configured, "the SOVARA_PROJECT environment variable"];
+  if (inSession && configured) return [configured, saved && saved[0] === configured ? saved[1] : ENV_SOURCE];
+  if (saved) return saved;
+  if (configured) return [configured, ENV_SOURCE];
   const repository = repositoryName(cwd);
   if (repository) {
     const remote = git(cwd, "config", "--get", "remote.origin.url");

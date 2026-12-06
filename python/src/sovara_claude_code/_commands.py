@@ -26,6 +26,10 @@ SWITCHED = "switched in this session"
 _HANDLE_PREFIX = "sovara-recording-1."
 
 
+class UsageError(Exception):
+    """Arguments the person can correct; the message is shown as is."""
+
+
 def _session_id() -> str:
     return os.environ.get("CLAUDE_CODE_SESSION_ID", "").strip()
 
@@ -137,7 +141,7 @@ def _check_exists(name: str) -> None:
     """Refuse a name that isn't one of the user's projects, so a typo doesn't create a project.
 
     Raises:
-        ValueError: The CLI lists the user's projects and the name isn't one of them.
+        UsageError: The CLI lists the user's projects and the name isn't one of them.
     """
     projects = accessible_projects()
     if projects is None:
@@ -147,7 +151,7 @@ def _check_exists(name: str) -> None:
         return
     close = [n for n in names if n.lower() == name.lower()]
     hint = f" Did you mean {close[0]}?" if close else ""
-    raise ValueError(f"No project named {name}.{hint} Add --create to make a new one.")
+    raise UsageError(f"No project named {name}.{hint} Add --create to make a new one.")
 
 
 def project(args: list[str], cwd: str | None = None) -> str:
@@ -158,7 +162,7 @@ def project(args: list[str], cwd: str | None = None) -> str:
     the project's name.
 
     Raises:
-        ValueError: The arguments are invalid or name no project (see _check_exists()).
+        UsageError: The arguments are invalid or name no project (see _check_exists()).
         SovaraConfigError: The server rejected the new recording.
         RecordingError: The server could not open the new recording.
     """
@@ -174,13 +178,13 @@ def project(args: list[str], cwd: str | None = None) -> str:
         at = args.index("--save")
         scope = args[at + 1] if at + 1 < len(args) else ""
         if scope not in SAVE_SCOPES:
-            raise ValueError("--save takes local, team or user.")
+            raise UsageError("--save takes local, team or user.")
         args = args[:at] + args[at + 2 :]
     create = "--create" in args
     args = [arg for arg in args if arg != "--create"]
     unknown = [arg for arg in args if arg.startswith("--")]
     if unknown:
-        raise ValueError(f"Unknown option {unknown[0]}; use --save local|team|user or --create.")
+        raise UsageError(f"Unknown option {unknown[0]}; use --save local|team|user or --create.")
     name = " ".join(args).strip()
     if not name:
         if current:
@@ -202,7 +206,10 @@ def project(args: list[str], cwd: str | None = None) -> str:
     elif state is not None:
         lines.append(f"This session already records to {name}.")
     if scope:
-        path = save_project(name, scope, cwd)
+        try:
+            path = save_project(name, scope, cwd)
+        except ValueError as exc:  # The settings file isn't a JSON object.
+            raise UsageError(str(exc)) from exc
         lines.append(f"Saved to {path}: new sessions there record to {name}.")
     elif state is None:
         lines.append("No recorded session to switch; add --save local|team|user to keep it.")

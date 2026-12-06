@@ -1,7 +1,7 @@
 ---
 description: Save a rule or correction as a Sovara lesson proposal for your team to review
 argument-hint: "<the rule, in your words>"
-allowed-tools: Bash(sovara-claude-code status:*), Bash(sovara lessons:*)
+allowed-tools: Bash(sovara-claude-code status:*), Bash(sovara lessons retrieve:*), Bash(sovara lessons ls:*), Bash(sovara lessons create:*), Bash(sovara lessons update:*)
 ---
 
 The current Sovara project and its page:

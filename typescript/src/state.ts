@@ -22,6 +22,8 @@ export type SessionState = {
   /** Prompts in this session, and how many of them got lessons; the plugin's commands aside. */
   prompts?: number;
   prompts_with_lessons?: number;
+  /** Whether SessionEnd closed the recording; a resumed session reopens it. */
+  closed?: boolean;
   turn: string | null;
   prompt: string | null;
   /** Lessons added to the current turn's prompt, recorded with its model step. */

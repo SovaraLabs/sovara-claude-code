@@ -58,7 +58,7 @@ def _run(command: str, args: list[str]) -> int:
             print(_commands.project(args))
         else:
             print(lessons(" ".join(args).strip()))
-    except ValueError as exc:
+    except _commands.UsageError as exc:
         print(str(exc), file=sys.stderr)
         return 1
     except Exception as exc:
