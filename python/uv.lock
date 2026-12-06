@@ -435,7 +435,7 @@ dev = [
 ]
 
 [package.metadata]
-requires-dist = [{ name = "sovara", specifier = ">=0.10,<0.13" }]
+requires-dist = [{ name = "sovara", specifier = ">=0.13,<0.14" }]
 
 [package.metadata.requires-dev]
 dev = [

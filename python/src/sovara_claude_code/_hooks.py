@@ -61,11 +61,61 @@ def _text_message(role: str, text: str) -> Message:
     return Message(role=role, content=(TextBlock(text=text),))  # type: ignore[arg-type]
 
 
-def _open(event: dict[str, Any], http_client: httpx.Client | None) -> str:
+TRACE_NAME_LENGTH = 80
+DEFAULT_TRACE_NAME = "Claude Code session"
+
+
+def _text(content: Any) -> str:
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts = (b.get("text") for b in content if isinstance(b, dict) and b.get("type") == "text")
+        return "\n".join(part for part in parts if isinstance(part, str))
+    return ""
+
+
+def _first_prompt(transcript_path: Any) -> str:
+    """Return the session's first prompt from its transcript, or "" before it is written."""
+    if not isinstance(transcript_path, str) or not transcript_path:
+        return ""
+    try:
+        with open(transcript_path, encoding="utf-8") as transcript:
+            for line in transcript:
+                try:
+                    entry = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(entry, dict) or entry.get("type") != "user":
+                    continue
+                message = entry.get("message")
+                if entry.get("isMeta") or not isinstance(message, dict):
+                    continue
+                # Tool results have no text; commands and caveats are tagged with "<".
+                text = _text(message.get("content")).strip()
+                if text and not text.startswith("<"):
+                    return text
+    except (OSError, UnicodeDecodeError):
+        return ""
+    return ""
+
+
+def _trace_name(event: dict[str, Any], prompt: str) -> str:
+    """Name the trace after the session's first prompt, on one line and shortened.
+
+    Opening a trace again renames it, so every run of a resumed session must send the same
+    name: the first prompt comes from the transcript, or is this prompt when it has none yet.
+    """
+    line = " ".join((_first_prompt(event.get("transcript_path")) or prompt).split())
+    if len(line) > TRACE_NAME_LENGTH:
+        return f"{line[: TRACE_NAME_LENGTH - 1].rstrip()}…"
+    return line or DEFAULT_TRACE_NAME
+
+
+def _open(event: dict[str, Any], name: str, http_client: httpx.Client | None) -> str:
     """Open a recording of the session's trace; the same session always gets the same trace."""
     return sovara.open_recording(
         project_name=_project_name(event),
-        name="Claude Code session",
+        name=name,
         trace_id=f"claude-code:{event['session_id']}",
         agent_token=os.environ.get("SOVARA_AGENT_TOKEN") or None,
         http_client=http_client,
@@ -73,12 +123,9 @@ def _open(event: dict[str, Any], http_client: httpx.Client | None) -> str:
 
 
 def session_start(event: dict[str, Any], http_client: httpx.Client | None = None) -> str | None:
-    """Open the session's recording, or keep it on resume, clear and compact."""
-    session_id = event["session_id"]
+    """Forget sessions that ended without SessionEnd; the first prompt opens the recording."""
+    del event, http_client
     _state.prune()
-    if _state.load(session_id) is not None:
-        return None
-    _state.save(session_id, {"session": _open(event, http_client), "turn": None, "prompt": None})
     return None
 
 
@@ -98,12 +145,14 @@ def user_prompt_submit(
 ) -> str | None:
     """Start a turn for the prompt and return matching lessons as extra context."""
     session_id = event["session_id"]
+    prompt = str(event.get("prompt") or "")
     state = _state.load(session_id)
     if state is None:
-        # SessionStart could not open the recording; the trace key is stable, so open it now.
-        state = {"session": _open(event, http_client), "turn": None, "prompt": None}
+        # The run's first prompt opens the recording, named so the trace can be told apart. The
+        # trace key is stable, so a resumed session or a failed open continues the same trace.
+        name = _trace_name(event, prompt)
+        state = {"session": _open(event, name, http_client), "turn": None, "prompt": None}
         _state.save(session_id, state)
-    prompt = str(event.get("prompt") or "")
     try:
         turn = _start_turn(state["session"], prompt, http_client)
     except (sovara.RecordingError, sovara.SovaraConfigError) as exc:
@@ -111,7 +160,7 @@ def user_prompt_submit(
         # failure must not open a second recording of the session.
         if not _recording_lost(exc):
             raise
-        state = {**state, "session": _open(event, http_client)}
+        state = {**state, "session": _open(event, _trace_name(event, prompt), http_client)}
         turn = _start_turn(state["session"], prompt, http_client)
     # Saved before retrieving lessons, so later steps join this turn even if retrieval fails.
     state = {**state, "turn": turn, "prompt": prompt, "lessons": None}
@@ -180,7 +229,11 @@ def post_tool_use_failure(
 
 
 def stop(event: dict[str, Any], http_client: httpx.Client | None = None) -> str | None:
-    """Record Claude's reply to the turn's prompt as a model step, with the lessons it received."""
+    """Record Claude's reply as the turn's model step and end the turn with it as its output.
+
+    The model step carries the lessons the prompt received. The turn handle is cleared even if
+    recording fails, so the next prompt starts a fresh turn.
+    """
     session_id = event["session_id"]
     state = _state.load(session_id)
     reply = str(event.get("last_assistant_message") or "")
@@ -205,10 +258,19 @@ def stop(event: dict[str, Any], http_client: httpx.Client | None = None) -> str 
         if lessons
         else None
     )
-    _record(state, call, outcome, http_client, execution)
-    if lessons:
-        # A retrieval belongs to one step.
-        _state.save(session_id, {**state, "lessons": None})
+    turn = state.get("turn")
+    # The turn ends here, and a retrieval belongs to one step: a later Stop without a new
+    # prompt records its reply outside any turn.
+    _state.save(session_id, {**state, "turn": None, "lessons": None})
+    with sovara.resume_recording(turn or state["session"], http_client=http_client):
+        step = None
+        try:
+            step = sovara.record_step(call, outcome, execution=execution)
+        finally:
+            if turn:
+                # Inside short_retries() the end is queued behind the step and sent before the
+                # hook exits (flush_recordings); a failure is logged by the SDK, not raised.
+                sovara.end_turn(reply, step=step)
     return None
 
 
@@ -248,7 +310,8 @@ def handle(event: dict[str, Any], http_client: httpx.Client | None = None) -> st
             if http_client is None:
                 http_client = stack.enter_context(httpx.Client(timeout=REQUEST_TIMEOUT_SECONDS))
             output = handler(event, http_client)
-            # Reports queued in the background use http_client, which closes on return.
+            # Reports and turn ends queued in the background use http_client, which closes on
+            # return.
             flush_recordings(FLUSH_SECONDS)
             return output
     except Exception as exc:

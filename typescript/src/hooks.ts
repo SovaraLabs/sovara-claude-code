@@ -5,9 +5,11 @@
  * (`openRecording`) kept in the session's state file. A hook never blocks Claude Code: failures
  * are swallowed and requests retry only briefly.
  */
+import { readFileSync } from "node:fs";
 import { basename } from "node:path";
 import {
   closeRecording,
+  endTurn,
   exportRecording,
   openRecording,
   RecordingError,
@@ -55,20 +57,67 @@ function textMessage(role: "user" | "assistant", text: string): Message {
   return { role, content: [{ type: "text", text }] };
 }
 
+const TRACE_NAME_LENGTH = 80;
+const DEFAULT_TRACE_NAME = "Claude Code session";
+
+function contentText(content: unknown): string {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  return content
+    .filter((block) => block && typeof block === "object" && block.type === "text" && typeof block.text === "string")
+    .map((block) => block.text as string)
+    .join("\n");
+}
+
+/** The session's first prompt from its transcript, or "" before it is written. */
+function firstPrompt(transcriptPath: unknown): string {
+  if (typeof transcriptPath !== "string" || !transcriptPath) return "";
+  let lines: string[];
+  try {
+    lines = readFileSync(transcriptPath, "utf8").split("\n");
+  } catch {
+    return "";
+  }
+  for (const line of lines) {
+    let entry: any;
+    try {
+      entry = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (!entry || typeof entry !== "object" || entry.type !== "user" || entry.isMeta) continue;
+    if (!entry.message || typeof entry.message !== "object") continue;
+    // Tool results have no text; commands and caveats are tagged with "<".
+    const text = contentText(entry.message.content).trim();
+    if (text && !text.startsWith("<")) return text;
+  }
+  return "";
+}
+
+/**
+ * Name the trace after the session's first prompt, on one line and shortened. Opening a trace
+ * again renames it, so every run of a resumed session must send the same name: the first prompt
+ * comes from the transcript, or is this prompt when it has none yet.
+ */
+export function traceName(event: HookEvent, prompt: string): string {
+  const line = (firstPrompt(event.transcript_path) || prompt).replace(/\s+/g, " ").trim();
+  if (line.length > TRACE_NAME_LENGTH) return `${line.slice(0, TRACE_NAME_LENGTH - 1).trimEnd()}…`;
+  return line || DEFAULT_TRACE_NAME;
+}
+
 /** Open a recording of the session's trace; the same session always gets the same trace. */
-function open(event: HookEvent & { session_id: string }, options: Options): Promise<string> {
+function open(event: HookEvent & { session_id: string }, name: string, options: Options): Promise<string> {
   return openRecording({
     projectName: projectName(event),
-    name: "Claude Code session",
+    name,
     traceId: `claude-code:${event.session_id}`,
     fetch: options.fetch,
   });
 }
 
-async function sessionStart(event: HookEvent & { session_id: string }, options: Options) {
+/** Forget sessions that ended without SessionEnd; the first prompt opens the recording. */
+async function sessionStart() {
   prune();
-  if (load(event.session_id) !== null) return null;
-  save(event.session_id, { session: await open(event, options), turn: null, prompt: null });
   return null;
 }
 
@@ -84,13 +133,14 @@ function lessonsFor(handle: string, prompt: string, options: Options) {
 }
 
 async function userPromptSubmit(event: HookEvent & { session_id: string }, options: Options) {
+  const prompt = String(event.prompt ?? "");
   let state = load(event.session_id);
   if (state === null) {
-    // SessionStart could not open the recording; the trace key is stable, so open it now.
-    state = { session: await open(event, options), turn: null, prompt: null };
+    // The run's first prompt opens the recording, named so the trace can be told apart. The
+    // trace key is stable, so a resumed session or a failed open continues the same trace.
+    state = { session: await open(event, traceName(event, prompt), options), turn: null, prompt: null };
     save(event.session_id, state);
   }
-  const prompt = String(event.prompt ?? "");
   let turn: string | null;
   try {
     turn = await beginTurn(state.session, prompt, options);
@@ -100,7 +150,7 @@ async function userPromptSubmit(event: HookEvent & { session_id: string }, optio
     const lost = (error instanceof SovaraConfigError && error.status === 403)
       || (error instanceof RecordingError && LOST_RECORDING.has(error.code));
     if (!lost) throw error;
-    state = { ...state, session: await open(event, options) };
+    state = { ...state, session: await open(event, traceName(event, prompt), options) };
     turn = await beginTurn(state.session, prompt, options);
   }
   // Saved before retrieving lessons, so later steps join this turn even if retrieval fails.
@@ -154,6 +204,12 @@ async function postToolUseFailure(event: HookEvent & { session_id: string }, opt
   return null;
 }
 
+/**
+ * Record Claude's reply as the turn's model step and end the turn with it as its output.
+ *
+ * The model step carries the lessons the prompt received. The turn handle is cleared even if
+ * recording fails, so the next prompt starts a fresh turn.
+ */
 async function stop(event: HookEvent & { session_id: string }, options: Options) {
   const state = load(event.session_id);
   const reply = String(event.last_assistant_message ?? "");
@@ -175,9 +231,20 @@ async function stop(event: HookEvent & { session_id: string }, options: Options)
     }
     : undefined;
   const outcome: Outcome = { status: "success", output: { message: textMessage("assistant", reply) } };
-  await record(state, call, outcome, options, execution);
-  // A retrieval belongs to one step.
-  if (lessons) save(event.session_id, { ...state, lessons: null });
+  const turn = state.turn;
+  // The turn ends here, and a retrieval belongs to one step: a later Stop without a new prompt
+  // records its reply outside any turn.
+  save(event.session_id, { ...state, turn: null, lessons: null });
+  await resumeRecording(turn ?? state.session, async () => {
+    let step: string | null = null;
+    try {
+      step = await recordStep(call, outcome, { execution });
+    } finally {
+      // Inside withShortRetries() the end is queued behind the step and sent before the hook
+      // exits (flushRecordings); a failure is logged by the SDK, not raised.
+      if (turn) await endTurn(reply, { step: step ?? undefined });
+    }
+  }, { fetch: options.fetch });
   return null;
 }
 
