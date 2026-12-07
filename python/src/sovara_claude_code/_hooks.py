@@ -51,21 +51,20 @@ SESSION_CONTEXT = (
     '`sovara-claude-code find-lessons "<question>"` once instead of searching with the sovara CLI.'
 )
 SWITCHED = "a switch in this session"
-NO_SESSION = _state.NO_SESSION
 NO_SESSION_ID = (
     "Claude Code did not pass the session ID (CLAUDE_CODE_SESSION_ID); update Claude Code."
 )
 NO_LESSONS = "No Sovara lessons apply to this question."
 # This plugin's informational slash commands (plugin/commands). /propose-lesson and /fix-issue
 # are real tasks and are treated like any prompt.
-OWN_PREFIX = "/sovara-recording:"
-INFO_COMMANDS = ("status", "projects", "use-project", "find-lessons")
+INFO_COMMANDS = {
+    f"/sovara-recording:{name}" for name in ("status", "projects", "use-project", "find-lessons")
+}
 
 
 def info_command(prompt: str) -> bool:
     """Return whether the prompt runs one of this plugin's informational slash commands."""
-    name = (prompt.split(maxsplit=1) or [""])[0]
-    return name.removeprefix(OWN_PREFIX) in INFO_COMMANDS and name.startswith(OWN_PREFIX)
+    return (prompt.split(maxsplit=1) or [""])[0] in INFO_COMMANDS
 
 
 # Errors meaning the recording no longer exists. A write token the server no longer knows
@@ -167,18 +166,6 @@ def _open(project: str, event: dict[str, Any], http_client: httpx.Client | None)
         )
 
 
-def _load(event: dict[str, Any]) -> dict[str, Any] | None:
-    """Return the session's state, saving the project of state written by version 0.2.0.
-
-    That version named the project after the working folder; the open recording lives there.
-    """
-    state = _state.load(event["session_id"])
-    if state is not None and "project" not in state:
-        state = {**state, "project": _project.folder_project(event)}
-        _state.save(event["session_id"], state)
-    return state
-
-
 def _reopen(
     event: dict[str, Any], state: dict[str, Any], http_client: httpx.Client | None
 ) -> dict[str, Any]:
@@ -191,7 +178,7 @@ def _reopen(
 
 def _active(event: dict[str, Any], http_client: httpx.Client | None) -> dict[str, Any]:
     """Return the state of the session's open recording, opening or reopening it as needed."""
-    state = _load(event)
+    state = _state.load(event["session_id"])
     if state is None:
         return _new_state(event, http_client)
     return _reopen(event, state, http_client) if state.get("closed") else state
@@ -233,8 +220,6 @@ def _switch(
         "project_source": SWITCHED,
         "pending_project": None,
         "turn": None,
-        # Switching back to a project reopens its trace, whose input is already set.
-        "input_set": project in state.get("input_projects", []),
         "lessons": None,
     }
     _state.save(event["session_id"], switched)
@@ -251,7 +236,8 @@ def _new_state(event: dict[str, Any], http_client: httpx.Client | None) -> dict[
         "project_source": source,
         "turn": None,
         "prompt": None,
-        "input_set": False,
+        # Projects whose trace input the session has set; switching back to one keeps it.
+        "input_projects": [],
         # Where Claude Code started; commands run from its Bash tool don't get CLAUDE_PROJECT_DIR.
         "project_dir": os.environ.get("CLAUDE_PROJECT_DIR", "").strip() or _project.cwd_of(event),
     }
@@ -326,9 +312,7 @@ def user_prompt_submit(
     # The plugin's informational commands are recorded but get no lessons and don't count. One
     # sets the trace input only until the first real prompt replaces it.
     own_command = info_command(prompt)
-    # State from before input_set existed set the input with its first prompt.
-    input_set = state.get("input_set", state.get("prompt") is not None)
-    first = not input_set
+    first = state["project"] not in state["input_projects"]
     try:
         turn = _start_turn(state["session"], prompt, first, http_client)
     except (sovara.RecordingError, sovara.SovaraConfigError) as exc:
@@ -346,19 +330,18 @@ def user_prompt_submit(
         **state,
         "turn": turn,
         "prompt": prompt,
-        "input_set": input_set or not own_command,
         "lessons": None,
         "prompts": prompts,
     }
-    if state["input_set"] and state["project"] not in state.get("input_projects", []):
-        state["input_projects"] = [*state.get("input_projects", []), state["project"]]
+    if first and not own_command:
+        state["input_projects"] = [*state["input_projects"], state["project"]]
     state.setdefault("transcript_offset", _transcript_size(event))
     _state.save(session_id, state)
     try:
         handle = turn or state["session"]
         wanted = prompt and not own_command
         lessons = _retrieve(handle, prompt, http_client, deadline) if wanted else None
-    except (sovara.RecordingError, LessonsTimeout):
+    except (sovara.RecordingError, sovara.SovaraConfigError, LessonsTimeout):
         lessons = None
     if lessons is None:
         return _context("UserPromptSubmit", note) if note else None
@@ -428,7 +411,7 @@ def stop(event: dict[str, Any], http_client: httpx.Client | None = None) -> str 
     reply becomes the trace output.
     """
     session_id = event["session_id"]
-    state = _load(event)
+    state = _state.load(event["session_id"])
     reply = str(event.get("last_assistant_message") or "")
     if state is None or not reply or event.get("stop_hook_active"):
         return None
@@ -531,6 +514,6 @@ def find_lessons(question: str, http_client: httpx.Client | None = None) -> str:
         return NO_SESSION_ID
     state = _state.load(session_id)
     if state is None:
-        return NO_SESSION
+        return _state.NO_SESSION
     found = _retrieve(state.get("turn") or state["session"], question, http_client, deadline)
     return found.text if found else NO_LESSONS

@@ -6,17 +6,22 @@
  * repository's or working folder's name.
  */
 import { execFileSync } from "node:child_process";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, relative, sep } from "node:path";
 
-/** Where `project NAME --save` keeps the choice; Claude Code applies a settings file's env to every new session in its scope. */
-export const SAVE_SCOPES = {
-  local: ".claude/settings.local.json (you, this repository)",
-  team: ".claude/settings.json (everyone, this repository; commit it)",
-  user: "~/.claude/settings.json (you, every repository)",
+/**
+ * Where `use-project NAME --save` keeps the choice: for you in this repository, for everyone in it
+ * (commit the file), or for you in every repository. Claude Code applies a settings file's env to
+ * every new session in its scope.
+ */
+export const SETTINGS_FILES = {
+  local: ".claude/settings.local.json",
+  team: ".claude/settings.json",
+  user: "~/.claude/settings.json",
 } as const;
-export type SaveScope = keyof typeof SAVE_SCOPES;
+export type SaveScope = keyof typeof SETTINGS_FILES;
+export const isSaveScope = (value: string): value is SaveScope => Object.hasOwn(SETTINGS_FILES, value);
 
 export function git(cwd: string, ...args: string[]): string {
   try {
@@ -27,21 +32,19 @@ export function git(cwd: string, ...args: string[]): string {
 }
 
 /**
- * Name of the Git repository at cwd: its origin's, else its root folder's. The origin's name is
- * the same for everyone who clones it, whatever folder or worktree they work in.
+ * Name of the Git repository at cwd and where it comes from, or null outside Git. The origin's
+ * name is the same for everyone who clones it, whatever folder or worktree they work in; without
+ * an origin it is the repository folder's.
  */
-export function repositoryName(cwd: string): string {
+export function repositoryName(cwd: string): [string, string] | null {
   const remote = git(cwd, "config", "--get", "remote.origin.url").replace(/\/+$/, "");
   const name = remote.split("/").at(-1)!.split(":").at(-1)!.replace(/\.git$/, "");
-  return name || basename(git(cwd, "rev-parse", "--show-toplevel"));
+  if (name) return [name, "the Git origin's name"];
+  const top = git(cwd, "rev-parse", "--show-toplevel");
+  return top ? [basename(top), "the repository folder's name"] : null;
 }
 
 export const cwdOf = (event: Record<string, unknown>) => String(event.cwd ?? process.cwd());
-
-/** SOVARA_PROJECT, else the working folder's name: version 0.2.0's project. */
-export function folderProject(event: Record<string, unknown>): string {
-  return process.env.SOVARA_PROJECT?.trim() || basename(cwdOf(event)) || "claude-code";
-}
 
 /**
  * The directory whose .claude folder holds project settings: Claude Code's. That is
@@ -55,7 +58,7 @@ function root(cwd: string): string {
 /** The Claude Code settings file of a save scope. */
 export function settingsPath(scope: SaveScope, cwd: string): string {
   if (scope === "user") return join(homedir(), ".claude", "settings.json");
-  return join(root(cwd), ".claude", scope === "local" ? "settings.local.json" : "settings.json");
+  return join(root(cwd), SETTINGS_FILES[scope]);
 }
 
 function readSettings(path: string): Record<string, any> | null {
@@ -75,7 +78,7 @@ function readSettings(path: string): Record<string, any> | null {
 export function savedProject(cwd: string): [string, string] | null {
   for (const scope of ["local", "team", "user"] as const) {
     const value = String(readSettings(settingsPath(scope, cwd))?.env?.SOVARA_PROJECT ?? "").trim();
-    if (value) return [value, SAVE_SCOPES[scope].split(" (")[0]];
+    if (value) return [value, SETTINGS_FILES[scope]];
   }
   return null;
 }
@@ -97,15 +100,13 @@ export function projectChoice(event: Record<string, unknown>, inSession = false)
   if (inSession && configured) return [configured, saved && saved[0] === configured ? saved[1] : ENV_SOURCE];
   if (saved) return saved;
   if (configured) return [configured, ENV_SOURCE];
-  const repository = repositoryName(cwd);
-  if (repository) {
-    const remote = git(cwd, "config", "--get", "remote.origin.url");
-    return [repository, remote ? "the Git origin's name" : "the repository folder's name"];
-  }
-  return [basename(cwd) || "claude-code", "the working folder's name"];
+  return repositoryName(cwd) ?? [basename(cwd) || "claude-code", "the working folder's name"];
 }
 
-/** Set SOVARA_PROJECT in a settings file, keeping everything else in it. */
+/**
+ * Set SOVARA_PROJECT in a settings file, keeping everything else in it. A personal settings file is
+ * kept out of Git, as Claude Code does when it creates one.
+ */
 export function saveProject(project: string, scope: SaveScope, cwd: string): string {
   const path = settingsPath(scope, cwd);
   let settings: Record<string, any> = {};
@@ -121,5 +122,17 @@ export function saveProject(project: string, scope: SaveScope, cwd: string): str
   settings.env = { ...env, SOVARA_PROJECT: project };
   mkdirSync(dirname(path), { recursive: true });
   writeFileSync(path, `${JSON.stringify(settings, null, 2)}\n`);
+  if (scope === "local") ignore(path);
   return path;
+}
+
+/** Add a file to its repository's .gitignore unless Git already ignores it. */
+function ignore(path: string): void {
+  const top = git(dirname(path), "rev-parse", "--show-toplevel");
+  if (!top || git(top, "check-ignore", path)) return;
+  const gitignore = join(top, ".gitignore");
+  let text = existsSync(gitignore) ? readFileSync(gitignore, "utf8") : "";
+  if (text && !text.endsWith("\n")) text += "\n";
+  const entry = relative(realpathSync(top), realpathSync(path)).split(sep).join("/");
+  writeFileSync(gitignore, `${text}${entry}\n`);
 }

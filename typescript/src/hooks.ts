@@ -27,14 +27,12 @@ import {
   type Usage,
 } from "@sovara/sdk";
 import { flushRecordings, jsonValue, withShortRetries } from "@sovara/sdk/integration";
-import { cwdOf, folderProject, projectChoice } from "./project.js";
+import { cwdOf, projectChoice } from "./project.js";
 import { load, NO_SESSION, prune, save, type SessionState } from "./state.js";
 
 export type HookEvent = { hook_event_name?: string; session_id?: string; [field: string]: unknown };
 type Options = { fetch?: typeof globalThis.fetch };
 type SessionEvent = HookEvent & { session_id: string };
-/** Session state with its project, which state written by version 0.2.0 lacks until loaded. */
-type ProjectState = SessionState & { project: string };
 type Handler = (event: SessionEvent, options: Options) => Promise<string | null>;
 
 /**
@@ -60,13 +58,11 @@ export const NO_LESSONS = "No Sovara lessons apply to this question.";
  * This plugin's informational slash commands (plugin/commands). /propose-lesson and /fix-issue are
  * real tasks and are treated like any prompt.
  */
-const OWN_PREFIX = "/sovara-recording:";
-const INFO_COMMANDS = new Set(["status", "projects", "use-project", "find-lessons"]);
+const INFO_COMMANDS = new Set(["status", "projects", "use-project", "find-lessons"].map((name) => `/sovara-recording:${name}`));
 
 /** Whether the prompt runs one of this plugin's informational slash commands. */
 export function infoCommand(prompt: string): boolean {
-  const name = prompt.trim().split(/\s+/, 1)[0] ?? "";
-  return name.startsWith(OWN_PREFIX) && INFO_COMMANDS.has(name.slice(OWN_PREFIX.length));
+  return INFO_COMMANDS.has(prompt.trim().split(/\s+/, 1)[0] ?? "");
 }
 
 /** Lesson retrieval did not finish in time. */
@@ -159,29 +155,16 @@ export function open(project: string, event: { session_id: string }, options: Op
   }));
 }
 
-/**
- * The session's state, saving the project of state written by version 0.2.0, which named the
- * project after the working folder; the open recording lives there.
- */
-function loadState(event: SessionEvent): ProjectState | null {
-  const state = load(event.session_id);
-  if (!state) return null;
-  if (state.project) return { ...state, project: state.project };
-  const upgraded = { ...state, project: folderProject(event) };
-  save(event.session_id, upgraded);
-  return upgraded;
-}
-
 /** Reopen a resumed session's trace in its own project, keeping its input and counters. */
-async function reopen(event: SessionEvent, state: ProjectState, options: Options): Promise<ProjectState> {
+async function reopen(event: SessionEvent, state: SessionState, options: Options): Promise<SessionState> {
   const reopened = { ...state, session: await open(state.project, event, options), turn: null, closed: false };
   save(event.session_id, reopened);
   return reopened;
 }
 
 /** The state of the session's open recording, opening or reopening it as needed. */
-async function active(event: SessionEvent, options: Options): Promise<ProjectState> {
-  const state = loadState(event);
+async function active(event: SessionEvent, options: Options): Promise<SessionState> {
+  const state = load(event.session_id);
   if (!state) return newState(event, options);
   return state.closed ? reopen(event, state, options) : state;
 }
@@ -193,8 +176,8 @@ async function active(event: SessionEvent, options: Options): Promise<ProjectSta
  * Claude; a failure that may pass leaves the switch for the next prompt.
  */
 async function switchProject(
-  event: SessionEvent, state: ProjectState, options: Options,
-): Promise<[ProjectState, string | null]> {
+  event: SessionEvent, state: SessionState, options: Options,
+): Promise<[SessionState, string | null]> {
   const project = state.pending_project!;
   let session: string;
   try {
@@ -216,15 +199,13 @@ async function switchProject(
   }
   const switched = {
     ...state, session, project, project_source: SWITCHED, pending_project: null, turn: null, lessons: null,
-    // Switching back to a project reopens its trace, whose input is already set.
-    input_set: (state.input_projects ?? []).includes(project),
   };
   save(event.session_id, switched);
   return [switched, null];
 }
 
 /** Open the session's recording and save its state; the project is kept for the session. */
-async function newState(event: SessionEvent, options: Options): Promise<ProjectState> {
+async function newState(event: SessionEvent, options: Options): Promise<SessionState> {
   const [project, source] = projectChoice(event, true);
   const state = {
     session: await open(project, event, options),
@@ -232,7 +213,7 @@ async function newState(event: SessionEvent, options: Options): Promise<ProjectS
     project_source: source,
     turn: null,
     prompt: null,
-    input_set: false,
+    input_projects: [],
     // Where Claude Code started; commands run from its Bash tool don't get CLAUDE_PROJECT_DIR.
     project_dir: process.env.CLAUDE_PROJECT_DIR?.trim() || cwdOf(event),
   };
@@ -267,7 +248,7 @@ async function sessionStart(event: SessionEvent, options: Options) {
 }
 
 function beginTurn(
-  state: ProjectState, prompt: string, first: boolean, options: Options,
+  state: SessionState, prompt: string, first: boolean, options: Options,
 ): Promise<string | null> {
   return withShortRetries(() => resumeRecording(state.session, async () => {
     await startTurn(prompt);
@@ -308,9 +289,7 @@ async function userPromptSubmit(event: SessionEvent, options: Options) {
   // The plugin's informational commands are recorded but get no lessons and don't count. One sets
   // the trace input only until the first real prompt replaces it.
   const ownCommand = infoCommand(prompt);
-  // State from before input_set existed set the input with its first prompt.
-  const inputSet = state.input_set ?? state.prompt !== null;
-  const first = !inputSet;
+  const first = !state.input_projects.includes(state.project);
   let turn: string | null;
   try {
     turn = await beginTurn(state, prompt, first, options);
@@ -330,21 +309,19 @@ async function userPromptSubmit(event: SessionEvent, options: Options) {
     ...state,
     turn,
     prompt,
-    input_set: inputSet || !ownCommand,
     lessons: null,
     prompts: (state.prompts ?? 0) + (ownCommand ? 0 : 1),
     transcript_offset: state.transcript_offset ?? transcriptSize(event),
   };
-  if (saved.input_set && !(saved.input_projects ?? []).includes(saved.project)) {
-    saved.input_projects = [...(saved.input_projects ?? []), saved.project];
-  }
+  if (first && !ownCommand) saved.input_projects = [...saved.input_projects, saved.project];
   save(event.session_id, saved);
   let lessons = null;
   if (prompt && !ownCommand) {
     try {
       lessons = await retrieve(turn ?? state.session, prompt, options, deadline);
     } catch (error) {
-      if (!(error instanceof RecordingError || error instanceof LessonsTimeout)) throw error;
+      const expected = error instanceof RecordingError || error instanceof SovaraConfigError || error instanceof LessonsTimeout;
+      if (!expected) throw error;
     }
   }
   if (!lessons) return note ? context("UserPromptSubmit", note) : null;
@@ -397,7 +374,7 @@ async function postToolUseFailure(event: SessionEvent, options: Options) {
  * becomes the trace output.
  */
 async function stop(event: SessionEvent, options: Options) {
-  const state = loadState(event);
+  const state = load(event.session_id);
   const reply = String(event.last_assistant_message ?? "");
   if (!state || !reply || event.stop_hook_active) return null;
   const messages = state.prompt ? [textMessage("user", state.prompt)] : [];

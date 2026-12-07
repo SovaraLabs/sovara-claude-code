@@ -5,7 +5,7 @@
  * terminal. Inside Claude Code, CLAUDE_CODE_SESSION_ID names the session they act on.
  */
 import { execFileSync } from "node:child_process";
-import { projectChoice, SAVE_SCOPES, saveProject, type SaveScope } from "./project.js";
+import { isSaveScope, projectChoice, saveProject, type SaveScope } from "./project.js";
 import { load, NO_SESSION, save, type SessionState } from "./state.js";
 
 /** A recording handle is the SDK's versioned token: this prefix and base64 JSON. */
@@ -44,7 +44,7 @@ export function status(): string {
   if (!id) return "Not in a Claude Code session: run this from Claude Code (/sovara-recording:status).";
   const state = load(id);
   if (!state) return NO_SESSION;
-  const lines = [`Sovara project: ${state.project ?? "unknown"} (from ${state.project_source ?? "an older version"})`];
+  const lines = [`Sovara project: ${state.project} (from ${state.project_source})`];
   for (const [label, url] of [["Project page", projectUrl(state)], ["This session's trace", traceUrl(state)]]) {
     if (url) lines.push(`${label}: ${url}`);
   }
@@ -94,10 +94,8 @@ export function projects(cwdArg?: string): string {
   const id = sessionId();
   const state = id ? load(id) : null;
   const cwd = cwdArg ?? projectDir(state);
-  const [current, source] = state?.project
-    ? [state.project, state.project_source ?? "an older version"]
-    : projectChoice({ cwd });
-  const head = state?.project ? `This session records to: ${current} (from ${source})` : `New sessions here record to: ${current} (from ${source})`;
+  const [current, source] = state ? [state.project, state.project_source] : projectChoice({ cwd });
+  const head = state ? `This session records to: ${current} (from ${source})` : `New sessions here record to: ${current} (from ${source})`;
   return [head, ...list(current)].join("\n");
 }
 
@@ -109,15 +107,15 @@ export function projects(cwdArg?: string): string {
  */
 export async function useProject(args: string[], cwdArg?: string): Promise<string> {
   const id = sessionId();
-  let state = id ? load(id) : null;
+  const state = id ? load(id) : null;
   const cwd = cwdArg ?? projectDir(state);
   const current = state?.project ?? null;
   let scope: SaveScope | null = null;
   const at = args.indexOf("--save");
   if (at >= 0) {
     const value = args[at + 1] ?? "";
-    if (!(value in SAVE_SCOPES)) throw new UsageError("--save takes local, team or user.");
-    scope = value as SaveScope;
+    if (!isSaveScope(value)) throw new UsageError("--save takes local, team or user.");
+    scope = value;
     args = [...args.slice(0, at), ...args.slice(at + 2)];
   }
   const create = args.includes("--create");
@@ -128,13 +126,11 @@ export async function useProject(args: string[], cwdArg?: string): Promise<strin
   if (!name) throw new UsageError("Name the project: use-project <name> [--save local|team|user].");
   if (name !== current && !create) checkExists(name);
   const lines: string[] = [];
-  if (state && current !== name) {
+  if (state) {
     // The switch happens at the next prompt, so this turn ends in the trace it started in.
-    save(id, { ...state, pending_project: name });
-    lines.push(`This session records to ${name} from your next prompt.`);
-  } else if (state) {
-    save(id, { ...state, pending_project: null });
-    lines.push(`This session already records to ${name}.`);
+    const pending = name === current ? null : name;
+    save(id, { ...state, pending_project: pending });
+    lines.push(pending ? `This session records to ${name} from your next prompt.` : `This session already records to ${name}.`);
   }
   if (scope) {
     let path: string;

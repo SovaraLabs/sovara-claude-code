@@ -15,7 +15,7 @@ import subprocess
 from typing import Any
 
 from sovara_claude_code import _state
-from sovara_claude_code._project import SAVE_SCOPES, project_choice, save_project
+from sovara_claude_code._project import SETTINGS_FILES, project_choice, save_project
 
 # A recording handle is the SDK's versioned token: this prefix and base64 JSON.
 _HANDLE_PREFIX = "sovara-recording-1."
@@ -68,10 +68,7 @@ def status() -> str:
     state = _state.load(session_id)
     if state is None:
         return _state.NO_SESSION
-    project = state.get("project") or "unknown"
-    lines = [
-        f"Sovara project: {project} (from {state.get('project_source') or 'an older version'})"
-    ]
+    lines = [f"Sovara project: {state['project']} (from {state['project_source']})"]
     for label, url in (
         ("Project page", project_url(state)),
         ("This session's trace", trace_url(state)),
@@ -139,8 +136,8 @@ def projects(cwd: str | None = None) -> str:
     session_id = _session_id()
     state = _state.load(session_id) if session_id else None
     cwd = cwd or _project_dir(state)
-    if state and state.get("project"):
-        current, source = state["project"], state.get("project_source") or "an older version"
+    if state:
+        current, source = state["project"], state["project_source"]
         head = f"This session records to: {current} (from {source})"
     else:
         current, source = project_choice({"cwd": cwd})
@@ -160,12 +157,12 @@ def use_project(args: list[str], cwd: str | None = None) -> str:
     session_id = _session_id()
     state = _state.load(session_id) if session_id else None
     cwd = cwd or _project_dir(state)
-    current = state.get("project") if state else None
+    current = state["project"] if state else None
     scope = None
     if "--save" in args:
         at = args.index("--save")
         scope = args[at + 1] if at + 1 < len(args) else ""
-        if scope not in SAVE_SCOPES:
+        if scope not in SETTINGS_FILES:
             raise UsageError("--save takes local, team or user.")
         args = args[:at] + args[at + 2 :]
     create = "--create" in args
@@ -179,13 +176,15 @@ def use_project(args: list[str], cwd: str | None = None) -> str:
     if name != current and not create:
         _check_exists(name)
     lines = []
-    if state is not None and current != name:
+    if state is not None:
         # The switch happens at the next prompt, so this turn ends in the trace it started in.
-        _state.save(session_id, {**state, "pending_project": name})
-        lines.append(f"This session records to {name} from your next prompt.")
-    elif state is not None:
-        _state.save(session_id, {**state, "pending_project": None})
-        lines.append(f"This session already records to {name}.")
+        pending = None if name == current else name
+        _state.save(session_id, {**state, "pending_project": pending})
+        lines.append(
+            f"This session records to {name} from your next prompt."
+            if pending
+            else f"This session already records to {name}."
+        )
     if scope:
         try:
             path = save_project(name, scope, cwd)

@@ -10,11 +10,8 @@ import pytest
 
 from sovara_claude_code import _state, handle
 from sovara_claude_code.__main__ import main
-from sovara_claude_code._hooks import (
-    NO_LESSONS,
-    NO_SESSION,
-    NO_SESSION_ID,
-)
+from sovara_claude_code._hooks import NO_LESSONS, NO_SESSION_ID
+from sovara_claude_code._state import NO_SESSION
 
 TOKEN = "write-token-secret"
 HEALTH = {
@@ -226,24 +223,15 @@ def test_a_resumed_session_keeps_its_recording_and_its_context(server):
     assert "Sovara project: my-repo." in resumed
 
 
-def test_a_session_from_version_0_2_0_keeps_its_folder_project(server, tmp_path, monkeypatch):
+def test_state_from_version_0_2_0_starts_a_new_recording(server):
     fake, client = server
-    clone = tmp_path / "my-checkout"
-    subprocess.run(["git", "init", "-q", str(clone)], check=True)
-    remote = ["git", "-C", str(clone), "remote", "add", "origin", "git@x:acme/loan-calculator.git"]
-    subprocess.run(remote, check=True)
-    # Version 0.2.0 kept state, without a project, in Claude Code's plugin data directory.
-    plugin_data = tmp_path / "plugin-data"
-    plugin_data.mkdir()
-    (plugin_data / "s1.json").write_text(json.dumps({"session": "h", "turn": None, "prompt": None}))
-    monkeypatch.setenv("CLAUDE_PLUGIN_DATA", str(plugin_data))
+    # Version 0.2.0 saved no project.
+    _state.save("s1", {"session": "h", "turn": None, "prompt": None})
 
-    started = handle({**_event("SessionStart", source="resume"), "cwd": str(clone)}, client)
+    handle(_event("SessionStart", source="resume"), client)
 
-    assert "Sovara project: my-checkout." in started
-    assert _state.load("s1")["project"] == "my-checkout"
-    assert list(plugin_data.iterdir()) == []
-    assert fake.requests == []
+    assert _state.load("s1")["project"] == "my-repo"
+    assert fake.paths() == ["/exec/traces"]
 
 
 def test_only_the_first_prompt_becomes_the_trace_input(server):
@@ -607,6 +595,8 @@ def test_save_goes_to_the_sessions_project_dir_not_the_cwd(
     fake, client = server
     repo = tmp_path / "repo"
     (repo / "src").mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    (repo / ".gitignore").write_text("node_modules")
     monkeypatch.setattr(
         "sovara_claude_code._commands.accessible_projects", lambda: [{"name": "Lending team"}]
     )
@@ -620,6 +610,11 @@ def test_save_goes_to_the_sessions_project_dir_not_the_cwd(
     assert main(["use-project", "Lending", "team", "--save", "team"]) == 0
     assert (repo / ".claude" / "settings.json").exists()
     assert not (repo / "src" / ".claude").exists()
+    # A personal choice stays out of Git, once.
+    for _ in range(2):
+        assert main(["use-project", "Lending", "team", "--save", "local"]) == 0
+    gitignore = (repo / ".gitignore").read_text()
+    assert gitignore == "node_modules\n.claude/settings.local.json\n"
 
 
 def test_a_refused_switch_keeps_the_session_and_tells_claude(server, own_clients, monkeypatch):

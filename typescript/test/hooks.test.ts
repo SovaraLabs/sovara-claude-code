@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { appendFileSync, mkdirSync, mkdtempSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -155,23 +155,16 @@ describe("Claude Code hooks", () => {
     expect(resumed).toContain("Sovara project: my-repo.");
   });
 
-  it("keeps a session from version 0.2.0 in its folder's project", async () => {
+  it("starts a new recording for state from version 0.2.0", async () => {
     const server = fakeServer();
-    const clone = join(dir, "my-checkout");
-    execFileSync("git", ["init", "-q", clone]);
-    execFileSync("git", ["-C", clone, "remote", "add", "origin", "git@x:acme/loan-calculator.git"]);
-    // Version 0.2.0 kept state, without a project, in Claude Code's plugin data directory.
-    const pluginData = join(dir, "plugin-data");
-    mkdirSync(pluginData);
-    writeFileSync(join(pluginData, "s1.json"), JSON.stringify({ session: "h", turn: null, prompt: null }));
-    vi.stubEnv("CLAUDE_PLUGIN_DATA", pluginData);
+    // Version 0.2.0 saved no project.
+    mkdirSync(stateDir(), { recursive: true });
+    writeFileSync(join(stateDir(), "s1.json"), JSON.stringify({ session: "h", turn: null, prompt: null }));
 
-    const started = await handle(event("SessionStart", { source: "resume", cwd: clone }), { fetch: server.fetch });
+    await handle(event("SessionStart", { source: "resume" }), { fetch: server.fetch });
 
-    expect(started).toContain("Sovara project: my-checkout.");
-    expect(load("s1")!.project).toBe("my-checkout");
-    expect(readdirSync(pluginData)).toEqual([]);
-    expect(server.requests).toEqual([]);
+    expect(load("s1")!.project).toBe("my-repo");
+    expect(server.paths()).toEqual(["/exec/traces"]);
   });
 
   it("makes only the first prompt the trace input", async () => {

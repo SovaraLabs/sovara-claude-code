@@ -20,6 +20,7 @@
   clones it, instead of the folder's. A folder named differently from its repository now records
   to the repository's project; set `SOVARA_PROJECT` (for example in `.claude/settings.json`) to
   choose the project.
+- Sessions that were running during the upgrade from 0.2.0 continue in a new trace.
 
 ## 0.2.0
 

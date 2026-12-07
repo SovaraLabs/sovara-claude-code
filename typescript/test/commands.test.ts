@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -80,6 +81,8 @@ describe("plugin commands", () => {
     vi.stubGlobal("fetch", server.fetch);
     const repo = join(dir, "repo");
     mkdirSync(join(repo, "src"), { recursive: true });
+    execFileSync("git", ["init", "-q", repo]);
+    writeFileSync(join(repo, ".gitignore"), "node_modules");
     // Hooks get CLAUDE_PROJECT_DIR; the Bash tool doesn't, and Claude may have cd'd elsewhere.
     vi.stubEnv("CLAUDE_PROJECT_DIR", repo);
     await handle(event("SessionStart", { source: "startup" }), { fetch: server.fetch });
@@ -89,6 +92,10 @@ describe("plugin commands", () => {
     await useProject(["Lending", "team", "--save", "team", "--create"], undefined);
     expect(existsSync(join(repo, ".claude", "settings.json"))).toBe(true);
     expect(existsSync(join(repo, "src", ".claude"))).toBe(false);
+    // A personal choice stays out of Git, once.
+    for (let i = 0; i < 2; i++) await useProject(["Lending", "team", "--save", "local", "--create"]);
+    expect(readFileSync(join(repo, ".gitignore"), "utf8")).toBe("node_modules\n.claude/settings.local.json\n");
+    await expect(useProject(["Lending", "--save", "toString"])).rejects.toThrow("--save takes local, team or user.");
     vi.unstubAllGlobals();
   });
 
