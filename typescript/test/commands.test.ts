@@ -94,7 +94,10 @@ describe("plugin commands", () => {
     expect(existsSync(join(repo, "src", ".claude"))).toBe(false);
     // A personal choice stays out of Git, once.
     for (let i = 0; i < 2; i++) await useProject(["Lending", "team", "--save", "local", "--create"]);
-    expect(readFileSync(join(repo, ".gitignore"), "utf8")).toBe("node_modules\n.claude/settings.local.json\n");
+    expect(readFileSync(join(repo, ".gitignore"), "utf8")).toBe("node_modules");
+    const exclude = readFileSync(join(repo, ".git", "info", "exclude"), "utf8");
+    expect(exclude.endsWith("\n/.claude/settings.local.json\n")).toBe(true);
+    expect(exclude.split("settings.local.json")).toHaveLength(2);
     await expect(useProject(["Lending", "--save", "toString"])).rejects.toThrow("--save takes local, team or user.");
     vi.unstubAllGlobals();
   });

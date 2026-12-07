@@ -46,7 +46,7 @@ See and switch the project from Claude Code:
 ```
 
 `--save` keeps the choice for new sessions: `local` for you in this repository
-(`.claude/settings.local.json`, added to `.gitignore`), `team` for everyone on it (`.claude/settings.json`;
+(`.claude/settings.local.json`, kept out of Git), `team` for everyone on it (`.claude/settings.json`;
 commit it) and `user` for all your repositories (`~/.claude/settings.json`). The
 command sets `SOVARA_PROJECT` in that file, which you can also edit yourself:
 

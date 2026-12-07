@@ -115,7 +115,8 @@ def project_choice(event: dict[str, Any], *, in_session: bool = False) -> tuple[
 def save_project(project: str, scope: str, cwd: str) -> Path:
     """Set SOVARA_PROJECT in a settings file, keeping everything else in it.
 
-    A personal settings file is kept out of Git, as Claude Code does when it creates one.
+    A personal settings file is kept out of Git, as Claude Code does when it creates one, without
+    changing a tracked file.
     """
     path = settings_path(scope, cwd)
     try:
@@ -134,13 +135,14 @@ def save_project(project: str, scope: str, cwd: str) -> Path:
 
 
 def _ignore(path: Path) -> None:
-    """Add a file to its repository's .gitignore unless Git already ignores it."""
+    """Exclude a file from Git in its clone (.git/info/exclude) unless Git already ignores it."""
     root = git(str(path.parent), "rev-parse", "--show-toplevel")
     if not root or git(root, "check-ignore", str(path)):
         return
-    gitignore = Path(root) / ".gitignore"
-    text = gitignore.read_text(encoding="utf-8") if gitignore.exists() else ""
+    exclude = Path(root) / git(root, "rev-parse", "--git-path", "info/exclude")
+    text = exclude.read_text(encoding="utf-8") if exclude.exists() else ""
     if text and not text.endswith("\n"):
         text += "\n"
     entry = path.resolve().relative_to(Path(root).resolve()).as_posix()
-    gitignore.write_text(f"{text}{entry}\n", encoding="utf-8")
+    exclude.parent.mkdir(parents=True, exist_ok=True)
+    exclude.write_text(f"{text}/{entry}\n", encoding="utf-8")

@@ -613,8 +613,10 @@ def test_save_goes_to_the_sessions_project_dir_not_the_cwd(
     # A personal choice stays out of Git, once.
     for _ in range(2):
         assert main(["use-project", "Lending", "team", "--save", "local"]) == 0
-    gitignore = (repo / ".gitignore").read_text()
-    assert gitignore == "node_modules\n.claude/settings.local.json\n"
+    assert (repo / ".gitignore").read_text() == "node_modules"
+    exclude = (repo / ".git" / "info" / "exclude").read_text()
+    assert exclude.endswith("\n/.claude/settings.local.json\n")
+    assert exclude.count("settings.local.json") == 1
 
 
 def test_a_refused_switch_keeps_the_session_and_tells_claude(server, own_clients, monkeypatch):

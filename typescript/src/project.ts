@@ -8,7 +8,7 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, join, relative, sep } from "node:path";
+import { basename, dirname, join, relative, resolve, sep } from "node:path";
 
 /**
  * Where `use-project NAME --save` keeps the choice: for you in this repository, for everyone in it
@@ -105,7 +105,7 @@ export function projectChoice(event: Record<string, unknown>, inSession = false)
 
 /**
  * Set SOVARA_PROJECT in a settings file, keeping everything else in it. A personal settings file is
- * kept out of Git, as Claude Code does when it creates one.
+ * kept out of Git, as Claude Code does when it creates one, without changing a tracked file.
  */
 export function saveProject(project: string, scope: SaveScope, cwd: string): string {
   const path = settingsPath(scope, cwd);
@@ -126,13 +126,14 @@ export function saveProject(project: string, scope: SaveScope, cwd: string): str
   return path;
 }
 
-/** Add a file to its repository's .gitignore unless Git already ignores it. */
+/** Exclude a file from Git in its clone (.git/info/exclude) unless Git already ignores it. */
 function ignore(path: string): void {
   const top = git(dirname(path), "rev-parse", "--show-toplevel");
   if (!top || git(top, "check-ignore", path)) return;
-  const gitignore = join(top, ".gitignore");
-  let text = existsSync(gitignore) ? readFileSync(gitignore, "utf8") : "";
+  const exclude = resolve(top, git(top, "rev-parse", "--git-path", "info/exclude"));
+  let text = existsSync(exclude) ? readFileSync(exclude, "utf8") : "";
   if (text && !text.endsWith("\n")) text += "\n";
   const entry = relative(realpathSync(top), realpathSync(path)).split(sep).join("/");
-  writeFileSync(gitignore, `${text}${entry}\n`);
+  mkdirSync(dirname(exclude), { recursive: true });
+  writeFileSync(exclude, `${text}/${entry}\n`);
 }
