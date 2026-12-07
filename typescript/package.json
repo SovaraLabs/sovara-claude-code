@@ -1,6 +1,6 @@
 {
   "name": "@sovara/claude-code",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Bring your team's domain knowledge into Claude Code and review agent sessions together with Sovara.",
   "type": "module",
   "license": "MIT",
