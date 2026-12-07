@@ -1,8 +1,9 @@
 """Per-session state shared by the hook processes of one Claude Code session.
 
-Each session has one JSON file holding its recording handles, which carry a write token, and the
-current turn's prompt and lessons: the file is private (0600), written atomically, and never
-logged. The format is shared with the TypeScript integration (``@sovara/claude-code``).
+Each session has one JSON file holding its project, its recording handles, which carry a write
+token, and the current turn's prompt, lessons and transcript offset: the file is private (0600),
+written atomically, and never logged. The format is shared with the TypeScript integration
+(``@sovara/claude-code``).
 """
 
 from __future__ import annotations
@@ -15,16 +16,20 @@ import time
 from pathlib import Path
 from typing import Any
 
+# Shown when a session has no state, e.g. Sovara was off or not signed in when it started.
+NO_SESSION = "Sovara is not recording this Claude Code session, so no lessons are available."
+
 # A session whose SessionEnd never ran (a crash) is forgotten after this long.
 STALE_AFTER_SECONDS = 7 * 24 * 3600
 _SAFE_ID = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 
 
 def state_dir() -> Path:
-    """Return the state directory: the plugin's data directory, else ``~/.sovara/claude-code``."""
-    plugin_data = os.environ.get("CLAUDE_PLUGIN_DATA", "").strip()
-    if plugin_data:
-        return Path(plugin_data)
+    """Return the state directory, ``~/.sovara/claude-code``.
+
+    Not Claude Code's plugin data directory: Claude Code sets CLAUDE_PLUGIN_DATA only for hooks,
+    and the ``find-lessons`` command Claude runs must find the same state.
+    """
     return Path.home() / ".sovara" / "claude-code"
 
 
@@ -35,11 +40,16 @@ def _path(session_id: str) -> Path:
 
 
 def load(session_id: str) -> dict[str, Any] | None:
-    """Return the session's state, or None when it has none."""
+    """Return the session's state, or None when it has none.
+
+    State written by version 0.2.0 has no project and counts as none: the session continues in
+    a new trace.
+    """
     try:
-        return json.loads(_path(session_id).read_text(encoding="utf-8"))
+        state = json.loads(_path(session_id).read_text(encoding="utf-8"))
     except FileNotFoundError:
         return None
+    return state if isinstance(state, dict) and "project" in state else None
 
 
 def save(session_id: str, state: dict[str, Any]) -> None:
@@ -55,11 +65,6 @@ def save(session_id: str, state: dict[str, Any]) -> None:
     except BaseException:
         Path(tmp).unlink(missing_ok=True)
         raise
-
-
-def delete(session_id: str) -> None:
-    """Forget the session's state."""
-    _path(session_id).unlink(missing_ok=True)
 
 
 def prune() -> None:
