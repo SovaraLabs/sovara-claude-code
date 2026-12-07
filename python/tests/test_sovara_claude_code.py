@@ -35,6 +35,7 @@ class FakeExecServer:
         self.failing_lessons = False
         self.lesson_status = 500
         self.failing_opens = 0
+        self.refused_projects: set[str] = set()
         self.requests: list[tuple[str, dict]] = []
         self.timeouts: dict[str, float] = {}
 
@@ -48,6 +49,8 @@ class FakeExecServer:
         if path == "/exec/traces" and self.failing_opens:
             self.failing_opens -= 1
             return httpx.Response(500, json={"error": "internal_error", "message": "x"})
+        if path == "/exec/traces" and body.get("project_name") in self.refused_projects:
+            return httpx.Response(403, json={"error": "forbidden", "message": "No access."})
         if path == "/exec/traces":
             return httpx.Response(
                 200,
@@ -550,10 +553,12 @@ def test_task_commands_get_lessons_and_info_replies_are_not_the_output(server):
     handle(_event("SessionStart", source="startup"), client)
     handle(_event("UserPromptSubmit", prompt="/sovara-recording:fix-issue 12"), client)
     handle(_event("Stop", last_assistant_message="Fixed issue 12."), client)
-    handle(_event("UserPromptSubmit", prompt="/status"), client)
+    handle(_event("UserPromptSubmit", prompt="/sovara-recording:status"), client)
     handle(_event("Stop", last_assistant_message="Sovara project: my-repo"), client)
+    # Claude Code's own /status isn't this plugin's command.
+    handle(_event("UserPromptSubmit", prompt="/status"), client)
 
-    assert fake.paths().count("/lesson-retrievals") == 1
+    assert fake.paths().count("/lesson-retrievals") == 2
     outputs = [
         b["payload"].get("trace_output") for p, b in fake.requests if p == "/exec/log-fields"
     ]
@@ -615,3 +620,38 @@ def test_save_goes_to_the_sessions_project_dir_not_the_cwd(
     assert main(["use-project", "Lending", "team", "--save", "team"]) == 0
     assert (repo / ".claude" / "settings.json").exists()
     assert not (repo / "src" / ".claude").exists()
+
+
+def test_a_refused_switch_keeps_the_session_and_tells_claude(server, own_clients, monkeypatch):
+    fake, client = server
+    fake.refused_projects.add("Secret")
+    handle(_event("SessionStart", source="startup"), client)
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "s1")
+    assert main(["use-project", "Secret", "--create"]) == 0
+
+    output = json.loads(handle(_event("UserPromptSubmit", prompt="Next task"), client))
+    context = output["hookSpecificOutput"]["additionalContext"]
+    assert context.startswith("Sovara couldn't switch this session to the project Secret")
+    assert context.endswith("Run the tests first.")
+    state = _state.load("s1")
+    assert (state["project"], state["pending_project"]) == ("my-repo", None)
+    handle(_event("UserPromptSubmit", prompt="And another"), client)  # not retried
+    opened = [body["project_name"] for path, body in fake.requests if path == "/exec/traces"]
+    assert opened == ["my-repo", "Secret"]
+
+
+def test_switching_back_keeps_that_projects_trace_input(server, own_clients, monkeypatch):
+    fake, client = server
+    handle(_event("SessionStart", source="startup"), client)
+    handle(_event("UserPromptSubmit", prompt="Fix the build"), client)
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "s1")
+    for project, prompt in [("Lending", "Lending task"), ("my-repo", "Back home")]:
+        assert main(["use-project", project, "--create"]) == 0
+        handle(_event("UserPromptSubmit", prompt=prompt), client)
+
+    inputs = [
+        b["payload"]["trace_input"]
+        for p, b in fake.requests
+        if p == "/exec/log-fields" and "trace_input" in b["payload"]
+    ]
+    assert inputs == ["Fix the build", "Lending task"]

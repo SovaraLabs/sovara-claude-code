@@ -13,6 +13,7 @@
   session's trace), `:issues` and `:fix-issue`. `sovara-claude-code statusline` shows the project
   in Claude Code's status line.
 - The project can be saved in Claude Code's settings for you, your team or all your repositories.
+  If the server refuses a switch (no access), the session stays in its project and Claude is told.
 - The informational commands get no lessons. A resumed session (`claude --resume`) reopens its
   trace in the same project and keeps its trace input.
 - Behavior change: the default project is the Git repository's name, the same for everyone who

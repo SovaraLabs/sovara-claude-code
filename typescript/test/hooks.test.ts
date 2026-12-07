@@ -3,8 +3,8 @@ import { appendFileSync, mkdirSync, mkdtempSync, readdirSync, statSync, writeFil
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { findLessons, handle, LESSONS_TIMEOUT_MS, LessonsTimeout, NO_LESSONS, NO_SESSION, NO_SESSION_ID } from "../src/hooks.js";
-import { load, stateDir } from "../src/state.js";
+import { findLessons, handle, LESSONS_TIMEOUT_MS, LessonsTimeout, NO_LESSONS, NO_SESSION_ID } from "../src/hooks.js";
+import { load, NO_SESSION, stateDir } from "../src/state.js";
 
 const TOKEN = "write-token-secret";
 const HEALTH = {

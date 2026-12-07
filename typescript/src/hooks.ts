@@ -28,7 +28,7 @@ import {
 } from "@sovara/sdk";
 import { flushRecordings, jsonValue, withShortRetries } from "@sovara/sdk/integration";
 import { cwdOf, folderProject, projectChoice } from "./project.js";
-import { load, prune, save, type SessionState } from "./state.js";
+import { load, NO_SESSION, prune, save, type SessionState } from "./state.js";
 
 export type HookEvent = { hook_event_name?: string; session_id?: string; [field: string]: unknown };
 type Options = { fetch?: typeof globalThis.fetch };
@@ -54,19 +54,19 @@ const sessionContext = (project: string) =>
   + "automatically. To look up lessons for a different question during the task, run "
   + '`sovara-claude-code find-lessons "<question>"` once instead of searching with the sovara CLI.';
 export const SWITCHED = "a switch in this session";
-export const NO_SESSION = "Sovara is not recording this Claude Code session, so no lessons are available.";
 export const NO_SESSION_ID = "Claude Code did not pass the session ID (CLAUDE_CODE_SESSION_ID); update Claude Code.";
 export const NO_LESSONS = "No Sovara lessons apply to this question.";
 /**
- * This plugin's informational slash commands (plugin/commands), typed with or without the plugin's
- * prefix. /propose-lesson and /fix-issue are real tasks and are treated like any prompt.
+ * This plugin's informational slash commands (plugin/commands). /propose-lesson and /fix-issue are
+ * real tasks and are treated like any prompt.
  */
+const OWN_PREFIX = "/sovara-recording:";
 const INFO_COMMANDS = new Set(["status", "projects", "use-project", "find-lessons"]);
 
 /** Whether the prompt runs one of this plugin's informational slash commands. */
 export function infoCommand(prompt: string): boolean {
   const name = prompt.trim().split(/\s+/, 1)[0] ?? "";
-  return name.startsWith("/") && INFO_COMMANDS.has(name.replace(/^\/(sovara-recording:)?/, ""));
+  return name.startsWith(OWN_PREFIX) && INFO_COMMANDS.has(name.slice(OWN_PREFIX.length));
 }
 
 /** Lesson retrieval did not finish in time. */
@@ -188,22 +188,39 @@ async function active(event: SessionEvent, options: Options): Promise<ProjectSta
 
 /**
  * Move the session to the project use-project chose, at the start of a turn. The project is part of
- * the trace's identity, so the session continues in a new trace there; the current recording is
- * closed.
+ * the trace's identity, so the session continues in a trace there; the current recording is closed.
+ * A project the server refuses is dropped and the session stays where it is, with a note for
+ * Claude; a failure that may pass leaves the switch for the next prompt.
  */
-async function switchProject(event: SessionEvent, state: ProjectState, options: Options): Promise<ProjectState> {
+async function switchProject(
+  event: SessionEvent, state: ProjectState, options: Options,
+): Promise<[ProjectState, string | null]> {
   const project = state.pending_project!;
-  const session = await open(project, event, options);
+  let session: string;
+  try {
+    session = await open(project, event, options);
+  } catch (error) {
+    if (error instanceof SovaraConfigError) {
+      const kept = { ...state, pending_project: null };
+      save(event.session_id, kept);
+      return [kept, `Sovara couldn't switch this session to the project ${project}: the server refused `
+        + `it (check the name and your access). The session still records to ${state.project}.`];
+    }
+    if (error instanceof RecordingError) return [state, null];
+    throw error;
+  }
   try {
     await withShortRetries(() => closeRecording(state.session, { fetch: options.fetch }));
   } catch {
     // The old recording expires on its own.
   }
   const switched = {
-    ...state, session, project, project_source: SWITCHED, pending_project: null, turn: null, input_set: false, lessons: null,
+    ...state, session, project, project_source: SWITCHED, pending_project: null, turn: null, lessons: null,
+    // Switching back to a project reopens its trace, whose input is already set.
+    input_set: (state.input_projects ?? []).includes(project),
   };
   save(event.session_id, switched);
-  return switched;
+  return [switched, null];
 }
 
 /** Open the session's recording and save its state; the project is kept for the session. */
@@ -285,7 +302,8 @@ async function userPromptSubmit(event: SessionEvent, options: Options) {
   const deadline = Date.now() + LESSONS_TIMEOUT_MS;
   // SessionStart may not have opened the recording; the trace key is stable, so open it now.
   let state = await active(event, options);
-  if (state.pending_project) state = await switchProject(event, state, options);
+  let note: string | null = null;
+  if (state.pending_project) [state, note] = await switchProject(event, state, options);
   const prompt = String(event.prompt ?? "");
   // The plugin's informational commands are recorded but get no lessons and don't count. One sets
   // the trace input only until the first real prompt replaces it.
@@ -317,6 +335,9 @@ async function userPromptSubmit(event: SessionEvent, options: Options) {
     prompts: (state.prompts ?? 0) + (ownCommand ? 0 : 1),
     transcript_offset: state.transcript_offset ?? transcriptSize(event),
   };
+  if (saved.input_set && !(saved.input_projects ?? []).includes(saved.project)) {
+    saved.input_projects = [...(saved.input_projects ?? []), saved.project];
+  }
   save(event.session_id, saved);
   let lessons = null;
   if (prompt && !ownCommand) {
@@ -326,14 +347,14 @@ async function userPromptSubmit(event: SessionEvent, options: Options) {
       if (!(error instanceof RecordingError || error instanceof LessonsTimeout)) throw error;
     }
   }
-  if (!lessons) return null;
+  if (!lessons) return note ? context("UserPromptSubmit", note) : null;
   // Kept until Stop, which records them as part of the input of the turn's model step.
   save(event.session_id, {
     ...saved,
     lessons: { text: lessons.text, retrieval_id: lessons.retrieval_id },
     prompts_with_lessons: (saved.prompts_with_lessons ?? 0) + 1,
   });
-  return context("UserPromptSubmit", lessons.text);
+  return context("UserPromptSubmit", note ? `${note}\n\n${lessons.text}` : lessons.text);
 }
 
 /** Record a step; for a reply, also set the trace output to it. */

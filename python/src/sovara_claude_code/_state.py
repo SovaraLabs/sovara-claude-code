@@ -17,6 +17,9 @@ import time
 from pathlib import Path
 from typing import Any
 
+# Shown when a session has no state, e.g. Sovara was off or not signed in when it started.
+NO_SESSION = "Sovara is not recording this Claude Code session, so no lessons are available."
+
 # A session whose SessionEnd never ran (a crash) is forgotten after this long.
 STALE_AFTER_SECONDS = 7 * 24 * 3600
 _SAFE_ID = re.compile(r"^[A-Za-z0-9_-]{1,128}$")

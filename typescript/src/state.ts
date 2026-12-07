@@ -22,6 +22,8 @@ export type SessionState = {
   /** Prompts in this session, and how many of them got lessons; the plugin's commands aside. */
   prompts?: number;
   prompts_with_lessons?: number;
+  /** Projects whose trace input this session has set; switching back to one keeps it. */
+  input_projects?: string[];
   /** A project use-project chose; the session switches to it at the next prompt. */
   pending_project?: string | null;
   /** Claude Code's project directory, which commands run from its Bash tool don't get. */
@@ -35,6 +37,9 @@ export type SessionState = {
   /** Transcript size when the turn's model responses started; later responses belong to it. */
   transcript_offset?: number;
 };
+
+/** Shown when a session has no state, e.g. Sovara was off or not signed in when it started. */
+export const NO_SESSION = "Sovara is not recording this Claude Code session, so no lessons are available.";
 
 /** A session whose SessionEnd never ran (a crash) is forgotten after this long. */
 const STALE_AFTER_MS = 7 * 24 * 3600 * 1000;

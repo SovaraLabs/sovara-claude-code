@@ -51,22 +51,21 @@ SESSION_CONTEXT = (
     '`sovara-claude-code find-lessons "<question>"` once instead of searching with the sovara CLI.'
 )
 SWITCHED = "a switch in this session"
-NO_SESSION = "Sovara is not recording this Claude Code session, so no lessons are available."
+NO_SESSION = _state.NO_SESSION
 NO_SESSION_ID = (
     "Claude Code did not pass the session ID (CLAUDE_CODE_SESSION_ID); update Claude Code."
 )
 NO_LESSONS = "No Sovara lessons apply to this question."
-# This plugin's informational slash commands (plugin/commands), typed with or without the
-# plugin's prefix. /propose-lesson and /fix-issue are real tasks and are treated like any prompt.
+# This plugin's informational slash commands (plugin/commands). /propose-lesson and /fix-issue
+# are real tasks and are treated like any prompt.
+OWN_PREFIX = "/sovara-recording:"
 INFO_COMMANDS = ("status", "projects", "use-project", "find-lessons")
 
 
 def info_command(prompt: str) -> bool:
     """Return whether the prompt runs one of this plugin's informational slash commands."""
-    name = prompt.strip().split(maxsplit=1)[0] if prompt.strip() else ""
-    if not name.startswith("/"):
-        return False
-    return name[1:].removeprefix("sovara-recording:") in INFO_COMMANDS
+    name = (prompt.split(maxsplit=1) or [""])[0]
+    return name.removeprefix(OWN_PREFIX) in INFO_COMMANDS and name.startswith(OWN_PREFIX)
 
 
 # Errors meaning the recording no longer exists. A write token the server no longer knows
@@ -200,14 +199,28 @@ def _active(event: dict[str, Any], http_client: httpx.Client | None) -> dict[str
 
 def _switch(
     event: dict[str, Any], state: dict[str, Any], http_client: httpx.Client | None
-) -> dict[str, Any]:
+) -> tuple[dict[str, Any], str | None]:
     """Move the session to the project `use-project` chose, at the start of a turn.
 
-    The project is part of the trace's identity, so the session continues in a new trace there;
-    the current recording is closed.
+    The project is part of the trace's identity, so the session continues in a trace there; the
+    current recording is closed. A project the server refuses is dropped and the session stays
+    where it is; a failure that may pass leaves the switch for the next prompt.
+
+    Returns:
+        The state, and a note for Claude when the switch was refused.
     """
-    project = state["pending_project"]
-    session = _open(project, event, http_client)
+    project, current = state["pending_project"], state["project"]
+    try:
+        session = _open(project, event, http_client)
+    except sovara.SovaraConfigError:
+        _state.save(event["session_id"], {**state, "pending_project": None})
+        note = (
+            f"Sovara couldn't switch this session to the project {project}: the server refused "
+            f"it (check the name and your access). The session still records to {current}."
+        )
+        return {**state, "pending_project": None}, note
+    except (sovara.RecordingError, httpx.HTTPError):
+        return state, None
     try:
         with short_retries():
             sovara.close_recording(state["session"], http_client=http_client)
@@ -220,11 +233,12 @@ def _switch(
         "project_source": SWITCHED,
         "pending_project": None,
         "turn": None,
-        "input_set": False,
+        # Switching back to a project reopens its trace, whose input is already set.
+        "input_set": project in state.get("input_projects", []),
         "lessons": None,
     }
     _state.save(event["session_id"], switched)
-    return switched
+    return switched, None
 
 
 def _new_state(event: dict[str, Any], http_client: httpx.Client | None) -> dict[str, Any]:
@@ -305,8 +319,9 @@ def user_prompt_submit(
     session_id = event["session_id"]
     # SessionStart may not have opened the recording; the trace key is stable, so open it now.
     state = _active(event, http_client)
+    note = None
     if state.get("pending_project"):
-        state = _switch(event, state, http_client)
+        state, note = _switch(event, state, http_client)
     prompt = str(event.get("prompt") or "")
     # The plugin's informational commands are recorded but get no lessons and don't count. One
     # sets the trace input only until the first real prompt replaces it.
@@ -335,6 +350,8 @@ def user_prompt_submit(
         "lessons": None,
         "prompts": prompts,
     }
+    if state["input_set"] and state["project"] not in state.get("input_projects", []):
+        state["input_projects"] = [*state.get("input_projects", []), state["project"]]
     state.setdefault("transcript_offset", _transcript_size(event))
     _state.save(session_id, state)
     try:
@@ -344,7 +361,7 @@ def user_prompt_submit(
     except (sovara.RecordingError, LessonsTimeout):
         lessons = None
     if lessons is None:
-        return None
+        return _context("UserPromptSubmit", note) if note else None
     # Kept until Stop, which records them as part of the input of the turn's model step.
     _state.save(
         session_id,
@@ -354,7 +371,8 @@ def user_prompt_submit(
             "prompts_with_lessons": int(state.get("prompts_with_lessons") or 0) + 1,
         },
     )
-    return _context("UserPromptSubmit", lessons.text)
+    text = f"{note}\n\n{lessons.text}" if note else lessons.text
+    return _context("UserPromptSubmit", text)
 
 
 def _record(

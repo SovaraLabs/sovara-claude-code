@@ -14,7 +14,7 @@ import shutil
 import subprocess
 from typing import Any
 
-from sovara_claude_code import _hooks, _state
+from sovara_claude_code import _state
 from sovara_claude_code._project import SAVE_SCOPES, project_choice, save_project
 
 # A recording handle is the SDK's versioned token: this prefix and base64 JSON.
@@ -67,7 +67,7 @@ def status() -> str:
         return "Not in a Claude Code session: run this from Claude Code (/sovara-recording:status)."
     state = _state.load(session_id)
     if state is None:
-        return _hooks.NO_SESSION
+        return _state.NO_SESSION
     project = state.get("project") or "unknown"
     lines = [
         f"Sovara project: {project} (from {state.get('project_source') or 'an older version'})"
@@ -156,8 +156,6 @@ def use_project(args: list[str], cwd: str | None = None) -> str:
 
     Raises:
         UsageError: The arguments are invalid or name no project (see _check_exists()).
-        SovaraConfigError: The server rejected the new recording.
-        RecordingError: The server could not open the new recording.
     """
     session_id = _session_id()
     state = _state.load(session_id) if session_id else None

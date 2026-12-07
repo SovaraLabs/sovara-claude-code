@@ -5,9 +5,8 @@
  * terminal. Inside Claude Code, CLAUDE_CODE_SESSION_ID names the session they act on.
  */
 import { execFileSync } from "node:child_process";
-import { NO_SESSION } from "./hooks.js";
 import { projectChoice, SAVE_SCOPES, saveProject, type SaveScope } from "./project.js";
-import { load, save, type SessionState } from "./state.js";
+import { load, NO_SESSION, save, type SessionState } from "./state.js";
 
 /** A recording handle is the SDK's versioned token: this prefix and base64 JSON. */
 const HANDLE_PREFIX = "sovara-recording-1.";
@@ -138,7 +137,14 @@ export async function useProject(args: string[], cwdArg?: string): Promise<strin
     lines.push(`This session already records to ${name}.`);
   }
   if (scope) {
-    lines.push(`Saved to ${saveProject(name, scope, cwd)}: new sessions there record to ${name}.`);
+    let path: string;
+    try {
+      path = saveProject(name, scope, cwd);
+    } catch (error) {
+      // The settings file isn't a JSON object.
+      throw new UsageError(error instanceof Error ? error.message : String(error));
+    }
+    lines.push(`Saved to ${path}: new sessions there record to ${name}.`);
   } else if (!state) {
     lines.push("No recorded session to switch; add --save local|team|user to keep it.");
   }

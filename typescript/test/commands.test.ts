@@ -15,13 +15,16 @@ const HEALTH = {
 };
 
 /** A fake exec server; every recording is trace-1 in project-1. */
-function fakeServer() {
+function fakeServer(refused: string[] = []) {
   const requests: Array<{ path: string; body: Record<string, any> }> = [];
   const fetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
     const path = new URL(String(input)).pathname;
     if (path === "/exec/health") return Response.json(HEALTH);
     const body = JSON.parse(String(init?.body ?? "{}"));
     requests.push({ path, body });
+    if (path === "/exec/traces" && refused.includes(body.project_name)) {
+      return Response.json({ error: "forbidden", message: "No access." }, { status: 403 });
+    }
     if (path === "/exec/traces") {
       return Response.json({
         trace_id: "trace-1", recording_id: "rec-1", project_id: "project-1", appended: false, trace_write_token: "t",
@@ -142,10 +145,12 @@ describe("plugin commands", () => {
     await run("SessionStart", { source: "startup" });
     await run("UserPromptSubmit", { prompt: "/sovara-recording:fix-issue 12" });
     await run("Stop", { last_assistant_message: "Fixed issue 12." });
-    await run("UserPromptSubmit", { prompt: "/status" });
+    await run("UserPromptSubmit", { prompt: "/sovara-recording:status" });
     await run("Stop", { last_assistant_message: "Sovara project: my-repo" });
+    // Claude Code's own /status isn't this plugin's command.
+    await run("UserPromptSubmit", { prompt: "/status" });
 
-    expect(server.paths().filter((p) => p === "/lesson-retrievals")).toHaveLength(1);
+    expect(server.paths().filter((p) => p === "/lesson-retrievals")).toHaveLength(2);
     const outputs = server.requests.filter((r) => r.path === "/exec/log-fields").map((r) => r.body.payload.trace_output).filter(Boolean);
     expect(outputs).toEqual(["Fixed issue 12."]);
   });
@@ -158,6 +163,43 @@ describe("plugin commands", () => {
 
     await expect(useProject(["Lending", "--save=team"])).rejects.toThrow("Unknown option --save=team");
     expect(await useProject(["Brand", "new", "--create"])).toContain("This session records to Brand new from your next prompt.");
+    vi.unstubAllGlobals();
+  });
+
+  it("keeps the session where it is and tells Claude when the server refuses a switch", async () => {
+    const server = fakeServer(["Secret"]);
+    vi.stubGlobal("fetch", server.fetch);
+    const run = (name: string, fields: Record<string, unknown>) => handle(event(name, fields), { fetch: server.fetch });
+    await run("SessionStart", { source: "startup" });
+    vi.stubEnv("CLAUDE_CODE_SESSION_ID", "s1");
+    await useProject(["Secret", "--create"]);
+
+    const context = JSON.parse((await run("UserPromptSubmit", { prompt: "Next task" }))!).hookSpecificOutput.additionalContext;
+    expect(context.startsWith("Sovara couldn't switch this session to the project Secret")).toBe(true);
+    expect(context.endsWith("Run the tests first.")).toBe(true);
+    expect([load("s1")!.project, load("s1")!.pending_project]).toEqual(["my-repo", null]);
+    await run("UserPromptSubmit", { prompt: "And another" }); // not retried
+    const opened = server.requests.filter((r) => r.path === "/exec/traces").map((r) => r.body.project_name);
+    expect(opened).toEqual(["my-repo", "Secret"]);
+    vi.unstubAllGlobals();
+  });
+
+  it("keeps a project's trace input when switching back to it", async () => {
+    const server = fakeServer();
+    vi.stubGlobal("fetch", server.fetch);
+    const run = (name: string, fields: Record<string, unknown>) => handle(event(name, fields), { fetch: server.fetch });
+    await run("SessionStart", { source: "startup" });
+    await run("UserPromptSubmit", { prompt: "Fix the build" });
+    vi.stubEnv("CLAUDE_CODE_SESSION_ID", "s1");
+    for (const [project, prompt] of [["Lending", "Lending task"], ["my-repo", "Back home"]]) {
+      await useProject([project, "--create"]);
+      await run("UserPromptSubmit", { prompt });
+    }
+
+    const inputs = server.requests
+      .filter((r) => r.path === "/exec/log-fields" && "trace_input" in r.body.payload)
+      .map((r) => r.body.payload.trace_input);
+    expect(inputs).toEqual(["Fix the build", "Lending task"]);
     vi.unstubAllGlobals();
   });
 
