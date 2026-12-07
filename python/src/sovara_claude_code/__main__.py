@@ -1,7 +1,7 @@
 """Command line for the Claude Code plugin.
 
 ``sovara-claude-code hook`` reads one Claude Code hook event from stdin. The other commands are
-for people and Claude: ``status``, ``project``, ``lessons`` and ``statusline``.
+for people and Claude: ``status``, ``projects``, ``use-project``, ``find-lessons`` and ``statusline``.
 """
 
 from __future__ import annotations
@@ -11,13 +11,13 @@ import sys
 
 USAGE = """usage: sovara-claude-code <command>
 
-  status                                  the session's project, trace link and lessons
-  project                                 the current project and the ones you can use
-  project NAME [--save local|team|user] [--create]
-                                          record this session to NAME; --save keeps it
-  lessons QUESTION                        lessons for a question, in this session
-  statusline                              a short status for Claude Code's status line
-  hook                                    run by the plugin's hooks"""
+  status                                    the session's project, links and lessons
+  projects                                  the current project and the ones you can use
+  use-project NAME [--save local|team|user] [--create]
+                                            record this session to NAME; --save keeps it
+  find-lessons QUESTION                     the team's lessons for a question
+  statusline                                a short status for Claude Code's status line
+  hook                                      run by the plugin's hooks"""
 
 
 def _hook() -> int:
@@ -54,8 +54,10 @@ def _run(command: str, args: list[str]) -> int:
     try:
         if command == "status":
             print(_commands.status())
-        elif command == "project":
-            print(_commands.project(args))
+        elif command == "projects":
+            print(_commands.projects())
+        elif command == "use-project":
+            print(_commands.use_project(args))
         else:
             print(lessons(" ".join(args).strip()))
     except _commands.UsageError as exc:
@@ -75,7 +77,9 @@ def main(argv: list[str] | None = None) -> int:
         return _hook()
     if args == ["statusline"]:
         return _statusline()
-    if command in ("status", "project") or (command == "lessons" and " ".join(rest).strip()):
+    if command in ("status", "projects", "use-project") or (
+        command == "find-lessons" and " ".join(rest).strip()
+    ):
         return _run(command, rest)
     print(USAGE, file=sys.stderr)
     # Not 2: Claude Code treats a hook's exit code 2 as blocking.

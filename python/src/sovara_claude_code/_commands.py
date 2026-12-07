@@ -80,7 +80,7 @@ def status() -> str:
             lines.append(f"{label}: {url}")
     prompts, with_lessons = state.get("prompts", 0), state.get("prompts_with_lessons", 0)
     lines.append(f"Lessons added to {with_lessons} of {prompts} prompts in this session.")
-    lines.append("Switch project: /sovara-recording:project <name> [--save local|team|user]")
+    lines.append("Switch project: /sovara-recording:use-project <name> [--save local|team|user]")
     return "\n".join(lines)
 
 
@@ -109,7 +109,9 @@ def _list(current: str | None) -> list[str]:
         marker = "*" if name == current else " "
         traces = int(project.get("num_traces") or 0)
         lines.append(f" {marker} {name}  ({traces} trace{'' if traces == 1 else 's'})")
-    lines.append("Switch with: /sovara-recording:project <name>; add --create for a new project.")
+    lines.append(
+        "Switch with: /sovara-recording:use-project <name>; add --create for a new project."
+    )
     return lines
 
 
@@ -154,12 +156,25 @@ def _check_exists(name: str) -> None:
     raise UsageError(f"No project named {name}.{hint} Add --create to make a new one.")
 
 
-def project(args: list[str], cwd: str | None = None) -> str:
-    """Show the current project and the others, or switch to one and optionally save the choice.
+def projects(cwd: str | None = None) -> str:
+    """Show the project this session (or a new session here) records to, and the others."""
+    cwd = cwd or os.getcwd()
+    session_id = _session_id()
+    state = _state.load(session_id) if session_id else None
+    if state and state.get("project"):
+        current, source = state["project"], state.get("project_source") or "an older version"
+        head = f"This session records to: {current} (from {source})"
+    else:
+        current, source = project_choice({"cwd": cwd})
+        head = f"New sessions here record to: {current} (from {source})"
+    return "\n".join([head, *_list(current)])
 
-    ``args`` is ``[NAME ...] [--save local|team|user] [--create]``, where a name may contain
-    spaces and ``--create`` allows a project that doesn't exist yet, or ``--name`` to print only
-    the project's name.
+
+def use_project(args: list[str], cwd: str | None = None) -> str:
+    """Record this session to a project, and optionally save the choice for new sessions.
+
+    ``args`` is ``NAME ... [--save local|team|user] [--create]``; a name may contain spaces and
+    ``--create`` allows a project that doesn't exist yet.
 
     Raises:
         UsageError: The arguments are invalid or name no project (see _check_exists()).
@@ -170,9 +185,6 @@ def project(args: list[str], cwd: str | None = None) -> str:
     session_id = _session_id()
     state = _state.load(session_id) if session_id else None
     current = state.get("project") if state else None
-    if args == ["--name"]:
-        # The project a session here records to: this session's, else a new session's.
-        return current or project_choice({"cwd": cwd})[0]
     scope = None
     if "--save" in args:
         at = args.index("--save")
@@ -187,13 +199,7 @@ def project(args: list[str], cwd: str | None = None) -> str:
         raise UsageError(f"Unknown option {unknown[0]}; use --save local|team|user or --create.")
     name = " ".join(args).strip()
     if not name:
-        if current:
-            source = state.get("project_source") or "an older version"
-            head = f"This session records to: {current} (from {source})"
-        else:
-            current, source = project_choice({"cwd": cwd})
-            head = f"New sessions here record to: {current} (from {source})"
-        return "\n".join([head, *_list(current)])
+        raise UsageError("Name the project: use-project <name> [--save local|team|user].")
     if name != current and not create:
         _check_exists(name)
     lines = []

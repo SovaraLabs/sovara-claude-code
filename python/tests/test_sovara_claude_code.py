@@ -164,7 +164,7 @@ def test_a_session_is_recorded_with_lessons_tools_and_the_reply(server, tmp_path
     handle(_event("SessionEnd", reason="other"), client)
 
     context = json.loads(started or "")["hookSpecificOutput"]["additionalContext"]
-    assert "Sovara project: my-repo." in context and "sovara-claude-code lessons" in context
+    assert "Sovara project: my-repo." in context and "sovara-claude-code find-lessons" in context
     assert json.loads(output or "")["hookSpecificOutput"]["additionalContext"] == (
         "Run the tests first."
     )
@@ -408,26 +408,26 @@ def test_the_lessons_command_retrieves_in_the_current_session(
 ):
     fake, client = server
     monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
-    assert main(["lessons", "How", "do", "we", "deploy?"]) == 0
+    assert main(["find-lessons", "How", "do", "we", "deploy?"]) == 0
     assert capsys.readouterr().out.strip() == NO_SESSION_ID
     monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "s1")
-    assert main(["lessons", "How", "do", "we", "deploy?"]) == 0
+    assert main(["find-lessons", "How", "do", "we", "deploy?"]) == 0
     assert capsys.readouterr().out.strip() == NO_SESSION
 
     handle(_event("SessionStart", source="startup"), client)
     handle(_event("UserPromptSubmit", prompt="hi"), client)
     monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "s1")
-    assert main(["lessons", "How", "do", "we", "deploy?"]) == 0
+    assert main(["find-lessons", "How", "do", "we", "deploy?"]) == 0
     assert capsys.readouterr().out.strip() == "Run the tests first."
     retrieval = fake.requests[-1][1]
     assert (retrieval["context"], retrieval["turn_id"]) == ("How do we deploy?", "turn-1")
 
     fake.lessons = None
-    assert main(["lessons", "Anything?"]) == 0
+    assert main(["find-lessons", "Anything?"]) == 0
     assert capsys.readouterr().out.strip() == NO_LESSONS
     fake.failing_lessons = True
-    assert main(["lessons", "Anything?"]) == 1
-    assert main(["lessons"]) == 1
+    assert main(["find-lessons", "Anything?"]) == 1
+    assert main(["find-lessons"]) == 1
 
 
 def test_the_plugins_own_commands_get_no_lessons_and_dont_count(server):
@@ -468,7 +468,7 @@ def test_status_shows_the_project_its_source_and_the_trace(server, monkeypatch, 
         "Project page: <server>/project/project-1",
         "This session's trace: <server>/project/project-1/trace/trace-1",
         "Lessons added to 1 of 1 prompts in this session.",
-        "Switch project: /sovara-recording:project <name> [--save local|team|user]",
+        "Switch project: /sovara-recording:use-project <name> [--save local|team|user]",
     ]
     statusline = json.dumps({"session_id": "s1"})
     monkeypatch.setattr("sys.stdin", __import__("io").StringIO(statusline))
@@ -487,7 +487,7 @@ def test_project_switches_the_session_and_saves_the_choice(
     handle(_event("SessionStart", source="startup"), client)
     monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "s1")
 
-    assert main(["project", "Lending", "team", "--save", "team"]) == 0
+    assert main(["use-project", "Lending", "team", "--save", "team"]) == 0
     out = capsys.readouterr().out
     assert "This session now records to Lending team." in out
     opened = [body["project_name"] for path, body in fake.requests if path == "/exec/traces"]
@@ -504,9 +504,19 @@ def test_project_switches_the_session_and_saves_the_choice(
         "switched in this session",
         False,
     )
-    assert main(["project", "--name"]) == 0
-    assert capsys.readouterr().out.strip() == "Lending team"
-    assert main(["project", "x", "--save", "everywhere"]) == 1
+    monkeypatch.setattr(
+        "sovara_claude_code._commands.accessible_projects",
+        lambda: [{"name": "Lending team", "num_traces": 1}, {"name": "my-repo", "num_traces": 3}],
+    )
+    assert main(["projects"]) == 0
+    assert capsys.readouterr().out.splitlines()[:4] == [
+        "This session records to: Lending team (from switched in this session)",
+        "Projects you can record to:",
+        " * Lending team  (1 trace)",
+        "   my-repo  (3 traces)",
+    ]
+    assert main(["use-project"]) == 1
+    assert main(["use-project", "x", "--save", "everywhere"]) == 1
 
 
 def test_a_saved_project_wins_in_claude_codes_order(tmp_path, monkeypatch):
@@ -533,7 +543,7 @@ def test_a_saved_project_wins_in_claude_codes_order(tmp_path, monkeypatch):
 def test_task_commands_get_lessons_and_info_replies_are_not_the_output(server):
     fake, client = server
     handle(_event("SessionStart", source="startup"), client)
-    handle(_event("UserPromptSubmit", prompt="/sovara-recording:issue 12"), client)
+    handle(_event("UserPromptSubmit", prompt="/sovara-recording:fix-issue 12"), client)
     handle(_event("Stop", last_assistant_message="Fixed issue 12."), client)
     handle(_event("UserPromptSubmit", prompt="/status"), client)
     handle(_event("Stop", last_assistant_message="Sovara project: my-repo"), client)
@@ -553,10 +563,10 @@ def test_switching_to_an_unknown_project_needs_create(server, own_clients, monke
     handle(_event("SessionStart", source="startup"), client)
     monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "s1")
 
-    assert main(["project", "lending", "team"]) == 1
+    assert main(["use-project", "lending", "team"]) == 1
     assert "Did you mean Lending team?" in capsys.readouterr().err
-    assert main(["project", "Lending", "--save=team"]) == 1
-    assert main(["project", "Brand new", "--create"]) == 0
+    assert main(["use-project", "Lending", "--save=team"]) == 1
+    assert main(["use-project", "Brand new", "--create"]) == 0
     assert _state.load("s1")["project"] == "Brand new"
 
 
@@ -568,7 +578,7 @@ def test_a_resumed_session_reopens_its_trace_in_its_own_project(server, own_clie
     handle(_event("SessionStart", source="startup"), client)
     handle(_event("UserPromptSubmit", prompt="Fix the build"), client)
     monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "s1")
-    assert main(["project", "Lending", "team"]) == 0
+    assert main(["use-project", "Lending", "team"]) == 0
     handle(_event("SessionEnd", reason="exit"), client)
 
     handle(_event("SessionStart", source="resume"), client)

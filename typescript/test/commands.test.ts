@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { project, status, UsageError } from "../src/commands.js";
+import { projects, status, useProject, UsageError } from "../src/commands.js";
 import { statusline } from "../src/statusline.js";
 import { handle } from "../src/hooks.js";
 import { projectChoice } from "../src/project.js";
@@ -84,7 +84,7 @@ describe("plugin commands", () => {
       "Project page: <server>/project/project-1",
       "This session's trace: <server>/project/project-1/trace/trace-1",
       "Lessons added to 1 of 1 prompts in this session.",
-      "Switch project: /sovara-recording:project <name> [--save local|team|user]",
+      "Switch project: /sovara-recording:use-project <name> [--save local|team|user]",
     ]);
     expect(statusline({ session_id: "s1" })).toBe("Sovara: Lending team · lessons on 1/1 prompts");
     expect(statusline({})).toBe("Sovara: not recording");
@@ -100,7 +100,7 @@ describe("plugin commands", () => {
     await handle(event("SessionStart", { source: "startup" }), { fetch: server.fetch });
     vi.stubEnv("CLAUDE_CODE_SESSION_ID", "s1");
 
-    const output = await project(["Lending", "team", "--save", "team"]);
+    const output = await useProject(["Lending", "team", "--save", "team"]);
 
     expect(output).toContain("This session now records to Lending team.");
     expect(server.requests.filter((r) => r.path === "/exec/traces").map((r) => r.body.project_name)).toEqual(["my-repo", "Lending team"]);
@@ -110,8 +110,8 @@ describe("plugin commands", () => {
     });
     const state = load("s1")!;
     expect([state.project, state.project_source, state.input_set]).toEqual(["Lending team", "switched in this session", false]);
-    expect(await project(["--name"])).toBe("Lending team");
-    await expect(project(["x", "--save", "everywhere"])).rejects.toBeInstanceOf(UsageError);
+    expect(projects().split("\n")[0]).toBe("This session records to: Lending team (from switched in this session)");
+    await expect(useProject(["x", "--save", "everywhere"])).rejects.toBeInstanceOf(UsageError);
     vi.unstubAllGlobals();
   });
 
@@ -119,7 +119,7 @@ describe("plugin commands", () => {
     const server = fakeServer();
     const run = (name: string, fields: Record<string, unknown>) => handle(event(name, fields), { fetch: server.fetch });
     await run("SessionStart", { source: "startup" });
-    await run("UserPromptSubmit", { prompt: "/sovara-recording:issue 12" });
+    await run("UserPromptSubmit", { prompt: "/sovara-recording:fix-issue 12" });
     await run("Stop", { last_assistant_message: "Fixed issue 12." });
     await run("UserPromptSubmit", { prompt: "/status" });
     await run("Stop", { last_assistant_message: "Sovara project: my-repo" });
@@ -135,8 +135,8 @@ describe("plugin commands", () => {
     await handle(event("SessionStart", { source: "startup" }), { fetch: server.fetch });
     vi.stubEnv("CLAUDE_CODE_SESSION_ID", "s1");
 
-    await expect(project(["Lending", "--save=team"])).rejects.toThrow("Unknown option --save=team");
-    expect(await project(["Brand", "new", "--create"])).toContain("This session now records to Brand new.");
+    await expect(useProject(["Lending", "--save=team"])).rejects.toThrow("Unknown option --save=team");
+    expect(await useProject(["Brand", "new", "--create"])).toContain("This session now records to Brand new.");
     vi.unstubAllGlobals();
   });
 
@@ -146,7 +146,7 @@ describe("plugin commands", () => {
     await handle(event("SessionStart", { source: "startup" }), { fetch: server.fetch });
     await handle(event("UserPromptSubmit", { prompt: "Fix the build" }), { fetch: server.fetch });
     vi.stubEnv("CLAUDE_CODE_SESSION_ID", "s1");
-    await project(["Lending", "team", "--create"]);
+    await useProject(["Lending", "team", "--create"]);
     await handle(event("SessionEnd", { reason: "exit" }), { fetch: server.fetch });
 
     await handle(event("SessionStart", { source: "resume" }), { fetch: server.fetch });

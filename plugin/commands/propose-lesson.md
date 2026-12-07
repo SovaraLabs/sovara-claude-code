@@ -1,5 +1,5 @@
 ---
-description: Save a rule or correction as a Sovara lesson proposal for your team to review
+description: Propose a rule or correction as a Sovara lesson; it goes live once your team applies it
 argument-hint: "<the rule, in your words>"
 allowed-tools: Bash(sovara-claude-code status:*), Bash(sovara lessons retrieve:*), Bash(sovara lessons ls:*), Bash(sovara lessons create:*), Bash(sovara lessons update:*), Grep, Glob, Read
 ---

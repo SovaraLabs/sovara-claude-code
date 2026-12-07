@@ -49,7 +49,7 @@ FLUSH_SECONDS = 5.0
 SESSION_CONTEXT = (
     "Sovara project: {project}. Sovara adds the lessons that apply to each prompt to the "
     "context automatically. To look up lessons for a different question during the task, run "
-    '`sovara-claude-code lessons "<question>"` once instead of searching with the sovara CLI.'
+    '`sovara-claude-code find-lessons "<question>"` once instead of searching with the sovara CLI.'
 )
 NO_SESSION = "Sovara is not recording this Claude Code session, so no lessons are available."
 NO_SESSION_ID = (
@@ -57,8 +57,8 @@ NO_SESSION_ID = (
 )
 NO_LESSONS = "No Sovara lessons apply to this question."
 # This plugin's informational slash commands (plugin/commands), typed with or without the
-# plugin's prefix. /issue and /remember are real tasks and are treated like any prompt.
-INFO_COMMANDS = ("status", "project", "lessons")
+# plugin's prefix. /propose-lesson and /fix-issue are real tasks and are treated like any prompt.
+INFO_COMMANDS = ("status", "projects", "use-project", "find-lessons")
 
 
 def info_command(prompt: str) -> bool:

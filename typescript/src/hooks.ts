@@ -52,15 +52,15 @@ const FLUSH_MS = 5_000;
 const sessionContext = (project: string) =>
   `Sovara project: ${project}. Sovara adds the lessons that apply to each prompt to the context `
   + "automatically. To look up lessons for a different question during the task, run "
-  + '`sovara-claude-code lessons "<question>"` once instead of searching with the sovara CLI.';
+  + '`sovara-claude-code find-lessons "<question>"` once instead of searching with the sovara CLI.';
 export const NO_SESSION = "Sovara is not recording this Claude Code session, so no lessons are available.";
 export const NO_SESSION_ID = "Claude Code did not pass the session ID (CLAUDE_CODE_SESSION_ID); update Claude Code.";
 export const NO_LESSONS = "No Sovara lessons apply to this question.";
 /**
  * This plugin's informational slash commands (plugin/commands), typed with or without the plugin's
- * prefix. /issue and /remember are real tasks and are treated like any prompt.
+ * prefix. /propose-lesson and /fix-issue are real tasks and are treated like any prompt.
  */
-const INFO_COMMANDS = new Set(["status", "project", "lessons"]);
+const INFO_COMMANDS = new Set(["status", "projects", "use-project", "find-lessons"]);
 
 /** Whether the prompt runs one of this plugin's informational slash commands. */
 export function infoCommand(prompt: string): boolean {

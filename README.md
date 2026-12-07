@@ -38,9 +38,9 @@ Claude Code in. Repositories with the same name share a project unless you choos
 See and switch the project from Claude Code:
 
 ```text
-/sovara-recording:project                       # this session's project and the ones you can use
-/sovara-recording:project Lending team          # record the rest of this session there
-/sovara-recording:project Lending team --save team
+/sovara-recording:projects                                  # this session's project and the ones you can use
+/sovara-recording:use-project Lending team                  # record the rest of this session there
+/sovara-recording:use-project Lending team --save team      # ...and keep it for everyone on this repository
 ```
 
 `--save` keeps the choice for new sessions: `local` for you in this repository
@@ -67,13 +67,15 @@ they should apply. Lessons that apply to a prompt are added to it automatically.
 | Command | What it does |
 | --- | --- |
 | `/sovara-recording:status` | The session's project, links to it and to this session's trace, and how many prompts got lessons |
-| `/sovara-recording:lessons <question>` | Your team's lessons for a question |
-| `/sovara-recording:remember <rule>` | Saves a rule or correction as a lesson proposal for your team to review |
-| `/sovara-recording:issue [number]` | Works on one of the project's Sovara issues, or lists the open ones |
-| `/sovara-recording:project [name]` | Shows or switches the project (see above) |
+| `/sovara-recording:projects` | The projects you can use, marking the current one |
+| `/sovara-recording:use-project <name>` | Records the rest of this session to another project (see above) |
+| `/sovara-recording:find-lessons <question>` | Your team's lessons for a question |
+| `/sovara-recording:propose-lesson <rule>` | Saves a rule or correction as a lesson proposal for your team to review |
+| `/sovara-recording:issues` | Lists the project's open Sovara issues |
+| `/sovara-recording:fix-issue <number>` | Fixes one of those issues in this repository and comments on it |
 
 Claude can also look up lessons on its own when a task turns to a new question,
-with `sovara-claude-code lessons "<question>"`.
+with `sovara-claude-code find-lessons "<question>"`.
 
 To see the project in Claude Code's status line, add this to your settings:
 

@@ -51,7 +51,7 @@ export function status(): string {
     if (url) lines.push(`${label}: ${url}`);
   }
   lines.push(`Lessons added to ${state.prompts_with_lessons ?? 0} of ${state.prompts ?? 0} prompts in this session.`);
-  lines.push("Switch project: /sovara-recording:project <name> [--save local|team|user]");
+  lines.push("Switch project: /sovara-recording:use-project <name> [--save local|team|user]");
   return lines.join("\n");
 }
 
@@ -76,7 +76,7 @@ function list(current: string | null): string[] {
     const traces = Number(project.num_traces) || 0;
     lines.push(` ${name === current ? "*" : " "} ${name}  (${traces} trace${traces === 1 ? "" : "s"})`);
   }
-  lines.push("Switch with: /sovara-recording:project <name>; add --create for a new project.");
+  lines.push("Switch with: /sovara-recording:use-project <name>; add --create for a new project.");
   return lines;
 }
 
@@ -108,20 +108,27 @@ async function switchProject(id: string, state: SessionState, project: string): 
   return switched;
 }
 
+/** The project this session (or a new session here) records to, and the others. */
+export function projects(cwd: string = process.cwd()): string {
+  const id = sessionId();
+  const state = id ? load(id) : null;
+  const [current, source] = state?.project
+    ? [state.project, state.project_source ?? "an older version"]
+    : projectChoice({ cwd });
+  const head = state?.project ? `This session records to: ${current} (from ${source})` : `New sessions here record to: ${current} (from ${source})`;
+  return [head, ...list(current)].join("\n");
+}
+
 /**
- * Show the current project and the others, or switch to one and optionally save the choice. args
- * is `[NAME ...] [--save local|team|user] [--create]`, where a name may contain spaces and
- * `--create` allows a project that doesn't exist yet, or `--name` to print only the project's name.
- * Rejects with a UsageError on bad arguments or a name that isn't a project (see checkExists()).
+ * Record this session to a project, and optionally save the choice for new sessions. args is
+ * `NAME ... [--save local|team|user] [--create]`; a name may contain spaces and `--create` allows a
+ * project that doesn't exist yet. Rejects with a UsageError on bad arguments or a name that isn't a
+ * project (see checkExists()).
  */
-export async function project(args: string[], cwd: string = process.cwd()): Promise<string> {
+export async function useProject(args: string[], cwd: string = process.cwd()): Promise<string> {
   const id = sessionId();
   let state = id ? load(id) : null;
   const current = state?.project ?? null;
-  if (args.length === 1 && args[0] === "--name") {
-    // The project a session here records to: this session's, else a new session's.
-    return current ?? projectChoice({ cwd })[0];
-  }
   let scope: SaveScope | null = null;
   const at = args.indexOf("--save");
   if (at >= 0) {
@@ -135,13 +142,7 @@ export async function project(args: string[], cwd: string = process.cwd()): Prom
   const unknown = args.find((arg) => arg.startsWith("--"));
   if (unknown) throw new UsageError(`Unknown option ${unknown}; use --save local|team|user or --create.`);
   const name = args.join(" ").trim();
-  if (!name) {
-    const [shown, source] = current
-      ? [current, state?.project_source ?? "an older version"]
-      : projectChoice({ cwd });
-    const head = current ? `This session records to: ${shown} (from ${source})` : `New sessions here record to: ${shown} (from ${source})`;
-    return [head, ...list(shown)].join("\n");
-  }
+  if (!name) throw new UsageError("Name the project: use-project <name> [--save local|team|user].");
   if (name !== current && !create) checkExists(name);
   const lines: string[] = [];
   if (state && current !== name) {

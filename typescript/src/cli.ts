@@ -3,19 +3,19 @@
  * Command line for the Claude Code plugin.
  *
  * `sovara-claude-code hook` reads one Claude Code hook event from stdin. The other commands are for
- * people and Claude: `status`, `project`, `lessons` and `statusline`.
+ * people and Claude: `status`, `projects`, `use-project`, `find-lessons` and `statusline`.
  */
 import { statusline } from "./statusline.js";
 
 const USAGE = `usage: sovara-claude-code <command>
 
-  status                                  the session's project, trace link and lessons
-  project                                 the current project and the ones you can use
-  project NAME [--save local|team|user] [--create]
-                                          record this session to NAME; --save keeps it
-  lessons QUESTION                        lessons for a question, in this session
-  statusline                              a short status for Claude Code's status line
-  hook                                    run by the plugin's hooks`;
+  status                                    the session's project, links and lessons
+  projects                                  the current project and the ones you can use
+  use-project NAME [--save local|team|user] [--create]
+                                            record this session to NAME; --save keeps it
+  find-lessons QUESTION                     the team's lessons for a question
+  statusline                                a short status for Claude Code's status line
+  hook                                      run by the plugin's hooks`;
 
 async function readEvent(): Promise<Record<string, unknown>> {
   let input = "";
@@ -41,11 +41,12 @@ async function hook(): Promise<number> {
 /** Run a command that talks to the person; print its result, or its error and exit 1. */
 async function run(command: string, args: string[]): Promise<number> {
   // Loaded here, so the status line, which Claude Code runs on every refresh, doesn't load the SDK.
-  const { project, status, UsageError } = await import("./commands.js");
+  const { projects, status, useProject, UsageError } = await import("./commands.js");
   const { lessons } = await import("./hooks.js");
   try {
     if (command === "status") process.stdout.write(`${status()}\n`);
-    else if (command === "project") process.stdout.write(`${await project(args)}\n`);
+    else if (command === "projects") process.stdout.write(`${projects()}\n`);
+    else if (command === "use-project") process.stdout.write(`${await useProject(args)}\n`);
     else process.stdout.write(`${await lessons(args.join(" ").trim())}\n`);
     return 0;
   } catch (error) {
@@ -63,7 +64,7 @@ async function main(): Promise<number> {
     process.stdout.write(`${statusline(await readEvent())}\n`);
     return 0;
   }
-  if (command === "status" || command === "project" || (command === "lessons" && rest.join(" ").trim())) {
+  if (["status", "projects", "use-project"].includes(command) || (command === "find-lessons" && rest.join(" ").trim())) {
     return run(command, rest);
   }
   console.error(USAGE);

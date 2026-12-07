@@ -113,7 +113,7 @@ describe("Claude Code hooks", () => {
 
     const context = JSON.parse(started!).hookSpecificOutput.additionalContext;
     expect(context).toContain("Sovara project: my-repo.");
-    expect(context).toContain("sovara-claude-code lessons");
+    expect(context).toContain("sovara-claude-code find-lessons");
     expect(JSON.parse(output!).hookSpecificOutput.additionalContext).toBe("Run the tests first.");
     expect(server.paths()).toEqual([
       "/exec/traces", "/turns", "/exec/log-fields", "/lesson-retrievals", "/steps/record", "/steps/record",
