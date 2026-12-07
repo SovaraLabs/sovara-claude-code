@@ -14,14 +14,9 @@ import shutil
 import subprocess
 from typing import Any
 
-import httpx
-
-import sovara
-from sovara.integration import short_retries
 from sovara_claude_code import _hooks, _state
 from sovara_claude_code._project import SAVE_SCOPES, project_choice, save_project
 
-SWITCHED = "a switch in this session"
 # A recording handle is the SDK's versioned token: this prefix and base64 JSON.
 _HANDLE_PREFIX = "sovara-recording-1."
 
@@ -83,6 +78,8 @@ def status() -> str:
     ):
         if url:
             lines.append(f"{label}: {url}")
+    if state.get("pending_project"):
+        lines.append(f"Switching to {state['pending_project']} at your next prompt.")
     prompts, with_lessons = state.get("prompts", 0), state.get("prompts_with_lessons", 0)
     lines.append(f"Lessons added to {with_lessons} of {prompts} prompts in this session.")
     lines.append("Switch project: /sovara-recording:use-project <name> [--save local|team|user]")
@@ -118,30 +115,6 @@ def _list(current: str | None) -> list[str]:
         "Switch with: /sovara-recording:use-project <name>; add --create for a new project."
     )
     return lines
-
-
-def _switch(session_id: str, state: dict[str, Any], project: str) -> dict[str, Any]:
-    """Record the rest of the session in another project, closing the current recording.
-
-    The project is part of the trace's identity, so the session continues in a new trace there.
-    """
-    session = _hooks._open(project, {"session_id": session_id}, None)
-    try:
-        with short_retries():
-            sovara.close_recording(state["session"])
-    except (sovara.RecordingError, sovara.SovaraConfigError, httpx.HTTPError):
-        pass  # The old recording expires on its own.
-    switched = {
-        **state,
-        "session": session,
-        "project": project,
-        "project_source": SWITCHED,
-        "turn": None,
-        "input_set": False,
-        "lessons": None,
-    }
-    _state.save(session_id, switched)
-    return switched
 
 
 def _check_exists(name: str) -> None:
@@ -209,12 +182,11 @@ def use_project(args: list[str], cwd: str | None = None) -> str:
         _check_exists(name)
     lines = []
     if state is not None and current != name:
-        state = _switch(session_id, state, name)
-        lines.append(f"This session now records to {name}.")
-        url = trace_url(state)
-        if url:
-            lines.append(f"Its trace: {url}")
+        # The switch happens at the next prompt, so this turn ends in the trace it started in.
+        _state.save(session_id, {**state, "pending_project": name})
+        lines.append(f"This session records to {name} from your next prompt.")
     elif state is not None:
+        _state.save(session_id, {**state, "pending_project": None})
         lines.append(f"This session already records to {name}.")
     if scope:
         try:

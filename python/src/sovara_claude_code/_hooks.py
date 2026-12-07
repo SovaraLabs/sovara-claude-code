@@ -50,6 +50,7 @@ SESSION_CONTEXT = (
     "context automatically. To look up lessons for a different question during the task, run "
     '`sovara-claude-code find-lessons "<question>"` once instead of searching with the sovara CLI.'
 )
+SWITCHED = "a switch in this session"
 NO_SESSION = "Sovara is not recording this Claude Code session, so no lessons are available."
 NO_SESSION_ID = (
     "Claude Code did not pass the session ID (CLAUDE_CODE_SESSION_ID); update Claude Code."
@@ -197,6 +198,35 @@ def _active(event: dict[str, Any], http_client: httpx.Client | None) -> dict[str
     return _reopen(event, state, http_client) if state.get("closed") else state
 
 
+def _switch(
+    event: dict[str, Any], state: dict[str, Any], http_client: httpx.Client | None
+) -> dict[str, Any]:
+    """Move the session to the project `use-project` chose, at the start of a turn.
+
+    The project is part of the trace's identity, so the session continues in a new trace there;
+    the current recording is closed.
+    """
+    project = state["pending_project"]
+    session = _open(project, event, http_client)
+    try:
+        with short_retries():
+            sovara.close_recording(state["session"], http_client=http_client)
+    except (sovara.RecordingError, sovara.SovaraConfigError, httpx.HTTPError):
+        pass  # The old recording expires on its own.
+    switched = {
+        **state,
+        "session": session,
+        "project": project,
+        "project_source": SWITCHED,
+        "pending_project": None,
+        "turn": None,
+        "input_set": False,
+        "lessons": None,
+    }
+    _state.save(event["session_id"], switched)
+    return switched
+
+
 def _new_state(event: dict[str, Any], http_client: httpx.Client | None) -> dict[str, Any]:
     """Open the session's recording and return its state; the project is kept for the session."""
     project, source = _project.project_choice(event, in_session=True)
@@ -275,6 +305,8 @@ def user_prompt_submit(
     session_id = event["session_id"]
     # SessionStart may not have opened the recording; the trace key is stable, so open it now.
     state = _active(event, http_client)
+    if state.get("pending_project"):
+        state = _switch(event, state, http_client)
     prompt = str(event.get("prompt") or "")
     # The plugin's informational commands are recorded but get no lessons and don't count. One
     # sets the trace input only until the first real prompt replaces it.
@@ -465,7 +497,7 @@ def handle(event: dict[str, Any], http_client: httpx.Client | None = None) -> st
         return None
 
 
-def lessons(question: str, http_client: httpx.Client | None = None) -> str:
+def find_lessons(question: str, http_client: httpx.Client | None = None) -> str:
     """Return the lessons for a question, retrieved in the calling session's recording.
 
     Claude Code passes the session ID to the commands Claude runs in CLAUDE_CODE_SESSION_ID.

@@ -488,9 +488,15 @@ def test_project_switches_the_session_and_saves_the_choice(
 
     assert main(["use-project", "Lending", "team", "--save", "team"]) == 0
     out = capsys.readouterr().out
-    assert "This session now records to Lending team." in out
-    opened = [body["project_name"] for path, body in fake.requests if path == "/exec/traces"]
-    assert opened == ["my-repo", "Lending team"]
+    assert "This session records to Lending team from your next prompt." in out
+
+    def opened() -> list[str]:
+        return [body["project_name"] for path, body in fake.requests if path == "/exec/traces"]
+
+    # The switch waits for the next prompt, so the current turn ends in the trace it started in.
+    assert opened() == ["my-repo"]
+    handle(_event("UserPromptSubmit", prompt="Next task"), client)
+    assert opened() == ["my-repo", "Lending team"]
     assert "/complete" in fake.paths()  # the first recording is closed
     settings = json.loads((repo / ".claude" / "settings.json").read_text())
     assert settings == {
@@ -498,10 +504,10 @@ def test_project_switches_the_session_and_saves_the_choice(
         "env": {"SOVARA_PROJECT": "Lending team"},
     }
     state = _state.load("s1")
-    assert (state["project"], state["project_source"], state["input_set"]) == (
+    assert (state["project"], state["project_source"], state["pending_project"]) == (
         "Lending team",
         "a switch in this session",
-        False,
+        None,
     )
     monkeypatch.setattr(
         "sovara_claude_code._commands.accessible_projects",
@@ -566,7 +572,7 @@ def test_switching_to_an_unknown_project_needs_create(server, own_clients, monke
     assert "Did you mean Lending team?" in capsys.readouterr().err
     assert main(["use-project", "Lending", "--save=team"]) == 1
     assert main(["use-project", "Brand new", "--create"]) == 0
-    assert _state.load("s1")["project"] == "Brand new"
+    assert _state.load("s1")["pending_project"] == "Brand new"
 
 
 def test_a_resumed_session_reopens_its_trace_in_its_own_project(server, own_clients, monkeypatch):
@@ -578,6 +584,7 @@ def test_a_resumed_session_reopens_its_trace_in_its_own_project(server, own_clie
     handle(_event("UserPromptSubmit", prompt="Fix the build"), client)
     monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "s1")
     assert main(["use-project", "Lending", "team"]) == 0
+    handle(_event("UserPromptSubmit", prompt="Next task"), client)
     handle(_event("SessionEnd", reason="exit"), client)
 
     handle(_event("SessionStart", source="resume"), client)
@@ -586,7 +593,7 @@ def test_a_resumed_session_reopens_its_trace_in_its_own_project(server, own_clie
     opened = [body["project_name"] for path, body in fake.requests if path == "/exec/traces"]
     assert opened == ["my-repo", "Lending team", "Lending team"]
     state = _state.load("s1")
-    assert (state["closed"], state["prompts"]) == (False, 2)
+    assert (state["closed"], state["prompts"]) == (False, 3)
 
 
 def test_save_goes_to_the_sessions_project_dir_not_the_cwd(

@@ -44,12 +44,12 @@ export function folderProject(event: Record<string, unknown>): string {
 }
 
 /**
- * The directory whose .claude folder holds project settings: Claude Code's project directory
- * (CLAUDE_PROJECT_DIR in hooks; commands pass the one their session recorded), else the Git
- * repository's root, else cwd.
+ * The directory whose .claude folder holds project settings: Claude Code's. That is
+ * CLAUDE_PROJECT_DIR in hooks; commands pass the directory their session recorded. Outside a
+ * session it is cwd, the folder a session started there would use.
  */
 function root(cwd: string): string {
-  return process.env.CLAUDE_PROJECT_DIR?.trim() || git(cwd, "rev-parse", "--show-toplevel") || cwd;
+  return process.env.CLAUDE_PROJECT_DIR?.trim() || cwd;
 }
 
 /** The Claude Code settings file of a save scope. */

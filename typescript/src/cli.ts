@@ -42,12 +42,12 @@ async function hook(): Promise<number> {
 async function run(command: string, args: string[]): Promise<number> {
   // Loaded here, so the status line, which Claude Code runs on every refresh, doesn't load the SDK.
   const { projects, status, useProject, UsageError } = await import("./commands.js");
-  const { lessons } = await import("./hooks.js");
+  const { findLessons } = await import("./hooks.js");
   try {
     if (command === "status") process.stdout.write(`${status()}\n`);
     else if (command === "projects") process.stdout.write(`${projects()}\n`);
     else if (command === "use-project") process.stdout.write(`${await useProject(args)}\n`);
-    else process.stdout.write(`${await lessons(args.join(" ").trim())}\n`);
+    else process.stdout.write(`${await findLessons(args.join(" ").trim())}\n`);
     return 0;
   } catch (error) {
     if (error instanceof UsageError) console.error(error.message);

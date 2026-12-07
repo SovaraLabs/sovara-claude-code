@@ -119,14 +119,18 @@ describe("plugin commands", () => {
 
     const output = await useProject(["Lending", "team", "--save", "team"]);
 
-    expect(output).toContain("This session now records to Lending team.");
-    expect(server.requests.filter((r) => r.path === "/exec/traces").map((r) => r.body.project_name)).toEqual(["my-repo", "Lending team"]);
+    expect(output).toContain("This session records to Lending team from your next prompt.");
+    const opened = () => server.requests.filter((r) => r.path === "/exec/traces").map((r) => r.body.project_name);
+    // The switch waits for the next prompt, so the current turn ends in the trace it started in.
+    expect(opened()).toEqual(["my-repo"]);
+    await handle(event("UserPromptSubmit", { prompt: "Next task" }), { fetch: server.fetch });
+    expect(opened()).toEqual(["my-repo", "Lending team"]);
     expect(server.paths()).toContain("/complete");
     expect(JSON.parse(readFileSync(join(repo, ".claude", "settings.json"), "utf8"))).toEqual({
       permissions: { allow: ["Read"] }, env: { SOVARA_PROJECT: "Lending team" },
     });
     const state = load("s1")!;
-    expect([state.project, state.project_source, state.input_set]).toEqual(["Lending team", "a switch in this session", false]);
+    expect([state.project, state.project_source, state.pending_project]).toEqual(["Lending team", "a switch in this session", null]);
     expect(projects().split("\n")[0]).toBe("This session records to: Lending team (from a switch in this session)");
     await expect(useProject(["x", "--save", "everywhere"])).rejects.toBeInstanceOf(UsageError);
     vi.unstubAllGlobals();
@@ -153,7 +157,7 @@ describe("plugin commands", () => {
     vi.stubEnv("CLAUDE_CODE_SESSION_ID", "s1");
 
     await expect(useProject(["Lending", "--save=team"])).rejects.toThrow("Unknown option --save=team");
-    expect(await useProject(["Brand", "new", "--create"])).toContain("This session now records to Brand new.");
+    expect(await useProject(["Brand", "new", "--create"])).toContain("This session records to Brand new from your next prompt.");
     vi.unstubAllGlobals();
   });
 
@@ -164,6 +168,7 @@ describe("plugin commands", () => {
     await handle(event("UserPromptSubmit", { prompt: "Fix the build" }), { fetch: server.fetch });
     vi.stubEnv("CLAUDE_CODE_SESSION_ID", "s1");
     await useProject(["Lending", "team", "--create"]);
+    await handle(event("UserPromptSubmit", { prompt: "Next task" }), { fetch: server.fetch });
     await handle(event("SessionEnd", { reason: "exit" }), { fetch: server.fetch });
 
     await handle(event("SessionStart", { source: "resume" }), { fetch: server.fetch });
@@ -171,7 +176,7 @@ describe("plugin commands", () => {
 
     const opened = server.requests.filter((r) => r.path === "/exec/traces").map((r) => r.body.project_name);
     expect(opened).toEqual(["my-repo", "Lending team", "Lending team"]);
-    expect([load("s1")!.closed, load("s1")!.prompts]).toEqual([false, 2]);
+    expect([load("s1")!.closed, load("s1")!.prompts]).toEqual([false, 3]);
     vi.unstubAllGlobals();
   });
 

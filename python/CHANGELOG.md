@@ -8,7 +8,7 @@
   for another question with `sovara-claude-code find-lessons "<question>"`.
 - The trace's input is the session's first prompt and its output the latest reply.
 - Each reply's model step records the model and the turn's token usage from the transcript.
-- Slash commands: `/sovara-recording:status`, `:projects`, `:use-project` (switch this session and
+- Slash commands: `/sovara-recording:status`, `:projects`, `:use-project` (switch this session from the next prompt, and
   `--save` the choice), `:find-lessons`, `:propose-lesson` (a lesson proposal linked to the
   session's trace), `:issues` and `:fix-issue`. `sovara-claude-code statusline` shows the project
   in Claude Code's status line.

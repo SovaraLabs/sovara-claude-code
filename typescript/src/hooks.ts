@@ -53,6 +53,7 @@ const sessionContext = (project: string) =>
   `Sovara project: ${project}. Sovara adds the lessons that apply to each prompt to the context `
   + "automatically. To look up lessons for a different question during the task, run "
   + '`sovara-claude-code find-lessons "<question>"` once instead of searching with the sovara CLI.';
+export const SWITCHED = "a switch in this session";
 export const NO_SESSION = "Sovara is not recording this Claude Code session, so no lessons are available.";
 export const NO_SESSION_ID = "Claude Code did not pass the session ID (CLAUDE_CODE_SESSION_ID); update Claude Code.";
 export const NO_LESSONS = "No Sovara lessons apply to this question.";
@@ -185,6 +186,26 @@ async function active(event: SessionEvent, options: Options): Promise<ProjectSta
   return state.closed ? reopen(event, state, options) : state;
 }
 
+/**
+ * Move the session to the project use-project chose, at the start of a turn. The project is part of
+ * the trace's identity, so the session continues in a new trace there; the current recording is
+ * closed.
+ */
+async function switchProject(event: SessionEvent, state: ProjectState, options: Options): Promise<ProjectState> {
+  const project = state.pending_project!;
+  const session = await open(project, event, options);
+  try {
+    await withShortRetries(() => closeRecording(state.session, { fetch: options.fetch }));
+  } catch {
+    // The old recording expires on its own.
+  }
+  const switched = {
+    ...state, session, project, project_source: SWITCHED, pending_project: null, turn: null, input_set: false, lessons: null,
+  };
+  save(event.session_id, switched);
+  return switched;
+}
+
 /** Open the session's recording and save its state; the project is kept for the session. */
 async function newState(event: SessionEvent, options: Options): Promise<ProjectState> {
   const [project, source] = projectChoice(event, true);
@@ -264,6 +285,7 @@ async function userPromptSubmit(event: SessionEvent, options: Options) {
   const deadline = Date.now() + LESSONS_TIMEOUT_MS;
   // SessionStart may not have opened the recording; the trace key is stable, so open it now.
   let state = await active(event, options);
+  if (state.pending_project) state = await switchProject(event, state, options);
   const prompt = String(event.prompt ?? "");
   // The plugin's informational commands are recorded but get no lessons and don't count. One sets
   // the trace input only until the first real prompt replaces it.
@@ -316,11 +338,11 @@ async function userPromptSubmit(event: SessionEvent, options: Options) {
 
 /** Record a step; for a reply, also set the trace output to it. */
 async function record(
-  state: ProjectState, call: Call, outcome: Outcome, options: Options, execution?: Execution, traceOutput?: string,
+  state: SessionState, call: Call, outcome: Outcome, options: Options, execution?: Execution, traceOutput?: string,
 ) {
   await withShortRetries(() => resumeRecording(state.turn ?? state.session, async () => {
     await recordStep(call, outcome, { execution });
-    if (traceOutput !== undefined) await logTraceIo(state.project, "traceOutput", traceOutput, options);
+    if (traceOutput !== undefined && state.project) await logTraceIo(state.project, "traceOutput", traceOutput, options);
   }, { fetch: options.fetch }));
 }
 
@@ -336,13 +358,13 @@ function toolCall(event: HookEvent): Call {
 }
 
 async function postToolUse(event: SessionEvent, options: Options) {
-  const state = loadState(event);
+  const state = load(event.session_id);
   if (state) await record(state, toolCall(event), { status: "success", output: jsonValue(event.tool_response) }, options);
   return null;
 }
 
 async function postToolUseFailure(event: SessionEvent, options: Options) {
-  const state = loadState(event);
+  const state = load(event.session_id);
   const outcome: Outcome = { status: "error", error: { type: "ToolError", message: String(event.error ?? "") } };
   if (state) await record(state, toolCall(event), outcome, options);
   return null;
@@ -432,7 +454,7 @@ export async function handle(event: HookEvent, options: Options = {}): Promise<s
  * with LessonsTimeout. Claude Code passes the session ID to the commands Claude runs in
  * CLAUDE_CODE_SESSION_ID.
  */
-export async function lessons(question: string, options: Options = {}): Promise<string> {
+export async function findLessons(question: string, options: Options = {}): Promise<string> {
   const deadline = Date.now() + LESSONS_TIMEOUT_MS;
   const sessionId = process.env.CLAUDE_CODE_SESSION_ID?.trim();
   if (!sessionId) return NO_SESSION_ID;

@@ -54,13 +54,12 @@ def folder_project(event: dict[str, Any]) -> str:
 
 
 def _root(cwd: str) -> Path:
-    """Return the directory whose .claude folder holds project settings.
+    """Return the directory whose .claude folder holds project settings: Claude Code's.
 
-    That is Claude Code's project directory: CLAUDE_PROJECT_DIR in hooks; commands pass the one
-    their session recorded. Without either, the Git repository's root, else cwd.
+    That is CLAUDE_PROJECT_DIR in hooks; commands pass the directory their session recorded.
+    Outside a session it is cwd, the folder a session started there would use.
     """
-    configured = os.environ.get("CLAUDE_PROJECT_DIR", "").strip()
-    return Path(configured or git(cwd, "rev-parse", "--show-toplevel") or cwd)
+    return Path(os.environ.get("CLAUDE_PROJECT_DIR", "").strip() or cwd)
 
 
 def settings_path(scope: str, cwd: str) -> Path:

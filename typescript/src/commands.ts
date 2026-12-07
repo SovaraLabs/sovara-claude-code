@@ -5,13 +5,10 @@
  * terminal. Inside Claude Code, CLAUDE_CODE_SESSION_ID names the session they act on.
  */
 import { execFileSync } from "node:child_process";
-import { closeRecording } from "@sovara/sdk";
-import { withShortRetries } from "@sovara/sdk/integration";
-import { NO_SESSION, open } from "./hooks.js";
+import { NO_SESSION } from "./hooks.js";
 import { projectChoice, SAVE_SCOPES, saveProject, type SaveScope } from "./project.js";
 import { load, save, type SessionState } from "./state.js";
 
-export const SWITCHED = "a switch in this session";
 /** A recording handle is the SDK's versioned token: this prefix and base64 JSON. */
 const HANDLE_PREFIX = "sovara-recording-1.";
 
@@ -52,6 +49,7 @@ export function status(): string {
   for (const [label, url] of [["Project page", projectUrl(state)], ["This session's trace", traceUrl(state)]]) {
     if (url) lines.push(`${label}: ${url}`);
   }
+  if (state.pending_project) lines.push(`Switching to ${state.pending_project} at your next prompt.`);
   lines.push(`Lessons added to ${state.prompts_with_lessons ?? 0} of ${state.prompts ?? 0} prompts in this session.`);
   lines.push("Switch project: /sovara-recording:use-project <name> [--save local|team|user]");
   return lines.join("\n");
@@ -90,24 +88,6 @@ function checkExists(name: string): void {
   if (names.includes(name)) return;
   const close = names.find((n) => n.toLowerCase() === name.toLowerCase());
   throw new UsageError(`No project named ${name}.${close ? ` Did you mean ${close}?` : ""} Add --create to make a new one.`);
-}
-
-/**
- * Record the rest of the session in another project, closing the current recording. The project
- * is part of the trace's identity, so the session continues in a new trace there.
- */
-async function switchProject(id: string, state: SessionState, project: string): Promise<SessionState> {
-  const session = await open(project, { session_id: id }, {});
-  try {
-    await withShortRetries(() => closeRecording(state.session));
-  } catch {
-    // The old recording expires on its own.
-  }
-  const switched = {
-    ...state, session, project, project_source: SWITCHED, turn: null, input_set: false, lessons: null,
-  };
-  save(id, switched);
-  return switched;
 }
 
 /** The project this session (or a new session here) records to, and the others. */
@@ -150,11 +130,11 @@ export async function useProject(args: string[], cwdArg?: string): Promise<strin
   if (name !== current && !create) checkExists(name);
   const lines: string[] = [];
   if (state && current !== name) {
-    state = await switchProject(id, state, name);
-    lines.push(`This session now records to ${name}.`);
-    const url = traceUrl(state);
-    if (url) lines.push(`Its trace: ${url}`);
+    // The switch happens at the next prompt, so this turn ends in the trace it started in.
+    save(id, { ...state, pending_project: name });
+    lines.push(`This session records to ${name} from your next prompt.`);
   } else if (state) {
+    save(id, { ...state, pending_project: null });
     lines.push(`This session already records to ${name}.`);
   }
   if (scope) {

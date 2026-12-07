@@ -41,7 +41,7 @@ See and switch the project from Claude Code:
 
 ```text
 /sovara-recording:projects                                  # this session's project and the ones you can use
-/sovara-recording:use-project Lending team                  # record the rest of this session there
+/sovara-recording:use-project Lending team                  # record this session there from your next prompt
 /sovara-recording:use-project Lending team --save team      # ...and keep it for everyone on this repository
 ```
 
@@ -70,7 +70,7 @@ they should apply. Lessons that apply to a prompt are added to it automatically.
 | --- | --- |
 | `/sovara-recording:status` | The session's project, links to it and to this session's trace, and how many prompts got lessons |
 | `/sovara-recording:projects` | The projects you can use, marking the current one |
-| `/sovara-recording:use-project <name>` | Records the rest of this session to another project (see above) |
+| `/sovara-recording:use-project <name>` | Records this session to another project from your next prompt (see above) |
 | `/sovara-recording:find-lessons <question>` | Your team's lessons for a question |
 | `/sovara-recording:propose-lesson <rule>` | Saves a rule or correction as a lesson proposal for your team to review |
 | `/sovara-recording:issues` | Lists the project's open Sovara issues |

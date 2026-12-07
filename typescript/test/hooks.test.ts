@@ -3,7 +3,7 @@ import { appendFileSync, mkdirSync, mkdtempSync, readdirSync, statSync, writeFil
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { handle, LESSONS_TIMEOUT_MS, lessons, LessonsTimeout, NO_LESSONS, NO_SESSION, NO_SESSION_ID } from "../src/hooks.js";
+import { findLessons, handle, LESSONS_TIMEOUT_MS, LessonsTimeout, NO_LESSONS, NO_SESSION, NO_SESSION_ID } from "../src/hooks.js";
 import { load, stateDir } from "../src/state.js";
 
 const TOKEN = "write-token-secret";
@@ -305,26 +305,26 @@ describe("Claude Code hooks", () => {
 
   it("retrieves lessons for a question in the current session", async () => {
     const server = fakeServer();
-    expect(await lessons("How do we deploy?", { fetch: server.fetch })).toBe(NO_SESSION_ID);
+    expect(await findLessons("How do we deploy?", { fetch: server.fetch })).toBe(NO_SESSION_ID);
     vi.stubEnv("CLAUDE_CODE_SESSION_ID", "s1");
-    expect(await lessons("How do we deploy?", { fetch: server.fetch })).toBe(NO_SESSION);
+    expect(await findLessons("How do we deploy?", { fetch: server.fetch })).toBe(NO_SESSION);
 
     await handle(event("SessionStart", { source: "startup" }), { fetch: server.fetch });
     await handle(event("UserPromptSubmit", { prompt: "hi" }), { fetch: server.fetch });
     vi.stubEnv("CLAUDE_CODE_SESSION_ID", "s1");
-    expect(await lessons("How do we deploy?", { fetch: server.fetch })).toBe("Run the tests first.");
+    expect(await findLessons("How do we deploy?", { fetch: server.fetch })).toBe("Run the tests first.");
     const retrieval = server.requests.at(-1)!.body;
     expect([retrieval.context, retrieval.turn_id]).toEqual(["How do we deploy?", "turn-1"]);
 
     server.lost.lessons = null;
-    expect(await lessons("Anything?", { fetch: server.fetch })).toBe(NO_LESSONS);
+    expect(await findLessons("Anything?", { fetch: server.fetch })).toBe(NO_LESSONS);
 
     // Sovara being slow is an error, not "no lessons".
     server.lost.failingLessons = true;
     server.lost.lessonStatus = 503;
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
-      const slow = expect(lessons("Anything?", { fetch: server.fetch })).rejects.toBeInstanceOf(LessonsTimeout);
+      const slow = expect(findLessons("Anything?", { fetch: server.fetch })).rejects.toBeInstanceOf(LessonsTimeout);
       await vi.advanceTimersByTimeAsync(LESSONS_TIMEOUT_MS);
       await slow;
     } finally {

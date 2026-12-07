@@ -49,7 +49,7 @@ def _statusline() -> int:
 def _run(command: str, args: list[str]) -> int:
     """Run a command that talks to the person; print its result, or its error and exit 1."""
     from sovara_claude_code import _commands
-    from sovara_claude_code._hooks import lessons
+    from sovara_claude_code._hooks import find_lessons
 
     try:
         if command == "status":
@@ -59,7 +59,7 @@ def _run(command: str, args: list[str]) -> int:
         elif command == "use-project":
             print(_commands.use_project(args))
         else:
-            print(lessons(" ".join(args).strip()))
+            print(find_lessons(" ".join(args).strip()))
     except _commands.UsageError as exc:
         print(str(exc), file=sys.stderr)
         return 1

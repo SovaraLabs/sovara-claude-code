@@ -22,6 +22,8 @@ export type SessionState = {
   /** Prompts in this session, and how many of them got lessons; the plugin's commands aside. */
   prompts?: number;
   prompts_with_lessons?: number;
+  /** A project use-project chose; the session switches to it at the next prompt. */
+  pending_project?: string | null;
   /** Claude Code's project directory, which commands run from its Bash tool don't get. */
   project_dir?: string;
   /** Whether SessionEnd closed the recording; a resumed session reopens it. */
