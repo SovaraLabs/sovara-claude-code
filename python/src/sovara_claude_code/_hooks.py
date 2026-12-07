@@ -88,7 +88,10 @@ def _first_prompt(transcript_path: Any) -> str:
                 if not isinstance(entry, dict) or entry.get("type") != "user":
                     continue
                 message = entry.get("message")
-                if entry.get("isMeta") or not isinstance(message, dict):
+                # Meta entries and compaction summaries are not prompts the user typed.
+                if entry.get("isMeta") or entry.get("isCompactSummary"):
+                    continue
+                if not isinstance(message, dict):
                     continue
                 # Tool results have no text; commands and caveats are tagged with "<".
                 text = _text(message.get("content")).strip()

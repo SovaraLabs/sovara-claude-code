@@ -5,8 +5,9 @@
  * (`openRecording`) kept in the session's state file. A hook never blocks Claude Code: failures
  * are swallowed and requests retry only briefly.
  */
-import { readFileSync } from "node:fs";
+import { closeSync, openSync, readSync } from "node:fs";
 import { basename } from "node:path";
+import { StringDecoder } from "node:string_decoder";
 import {
   closeRecording,
   endTurn,
@@ -69,29 +70,54 @@ function contentText(content: unknown): string {
     .join("\n");
 }
 
-/** The session's first prompt from its transcript, or "" before it is written. */
-function firstPrompt(transcriptPath: unknown): string {
-  if (typeof transcriptPath !== "string" || !transcriptPath) return "";
-  let lines: string[];
+/** The prompt an entry of the session's transcript holds, or "" for anything else. */
+function promptOf(line: string): string {
+  let entry: any;
   try {
-    lines = readFileSync(transcriptPath, "utf8").split("\n");
+    entry = JSON.parse(line);
   } catch {
     return "";
   }
-  for (const line of lines) {
-    let entry: any;
-    try {
-      entry = JSON.parse(line);
-    } catch {
-      continue;
-    }
-    if (!entry || typeof entry !== "object" || entry.type !== "user" || entry.isMeta) continue;
-    if (!entry.message || typeof entry.message !== "object") continue;
-    // Tool results have no text; commands and caveats are tagged with "<".
-    const text = contentText(entry.message.content).trim();
-    if (text && !text.startsWith("<")) return text;
+  if (!entry || typeof entry !== "object" || entry.type !== "user") return "";
+  // Meta entries and compaction summaries are not prompts the user typed.
+  if (entry.isMeta || entry.isCompactSummary) return "";
+  if (!entry.message || typeof entry.message !== "object") return "";
+  // Tool results have no text; commands and caveats are tagged with "<".
+  const text = contentText(entry.message.content).trim();
+  return text.startsWith("<") ? "" : text;
+}
+
+/**
+ * The session's first prompt from its transcript, or "" before it is written. The transcript is
+ * read in chunks until the prompt, because a long session's transcript can be hundreds of MB.
+ */
+function firstPrompt(transcriptPath: unknown): string {
+  if (typeof transcriptPath !== "string" || !transcriptPath) return "";
+  let fd: number;
+  try {
+    fd = openSync(transcriptPath, "r");
+  } catch {
+    return "";
   }
-  return "";
+  try {
+    const decoder = new StringDecoder("utf8");
+    const chunk = Buffer.alloc(64 * 1024);
+    let rest = "";
+    for (;;) {
+      const read = readSync(fd, chunk, 0, chunk.length, null);
+      const lines = (rest + (read ? decoder.write(chunk.subarray(0, read)) : decoder.end())).split("\n");
+      rest = read ? lines.pop()! : "";
+      for (const line of lines) {
+        const prompt = promptOf(line);
+        if (prompt) return prompt;
+      }
+      if (!read) return "";
+    }
+  } catch {
+    return "";
+  } finally {
+    closeSync(fd);
+  }
 }
 
 /**
@@ -101,7 +127,9 @@ function firstPrompt(transcriptPath: unknown): string {
  */
 export function traceName(event: HookEvent, prompt: string): string {
   const line = (firstPrompt(event.transcript_path) || prompt).replace(/\s+/g, " ").trim();
-  if (line.length > TRACE_NAME_LENGTH) return `${line.slice(0, TRACE_NAME_LENGTH - 1).trimEnd()}…`;
+  // Counted in code points, as the Python hooks do, so an emoji is never cut in half.
+  const chars = Array.from(line);
+  if (chars.length > TRACE_NAME_LENGTH) return `${chars.slice(0, TRACE_NAME_LENGTH - 1).join("").trimEnd()}…`;
   return line || DEFAULT_TRACE_NAME;
 }
 

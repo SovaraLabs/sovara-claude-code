@@ -176,6 +176,11 @@ def test_the_trace_is_named_after_the_sessions_first_prompt(server, tmp_path):
         {"type": "user", "message": {"role": "user", "content": "<command-name>/x"}},
         {
             "type": "user",
+            "isCompactSummary": True,
+            "message": {"role": "user", "content": "This session is being continued"},
+        },
+        {
+            "type": "user",
             "message": {"role": "user", "content": [{"type": "text", "text": "Fix\n  the build"}]},
         },
         {"type": "user", "message": {"role": "user", "content": "later prompt"}},
@@ -185,10 +190,14 @@ def test_the_trace_is_named_after_the_sessions_first_prompt(server, tmp_path):
     handle(_event("UserPromptSubmit", prompt="Continue", transcript_path=str(transcript)), client)
     handle(_event("SessionEnd", reason="other"), client)
     handle(_event("UserPromptSubmit", prompt="x " * 60), client)
+    handle(_event("SessionEnd", reason="other"), client)
+    # Shortened by code point, so the emoji at the cut is kept whole.
+    handle(_event("UserPromptSubmit", prompt=f"{'y' * 78}🙂 more"), client)
 
     names = [body["name"] for path, body in fake.requests if path == "/exec/traces"]
     assert names[0] == "Fix the build"
     assert names[1] == ("x " * 40).strip()[:79].rstrip() + "…" and len(names[1]) == 80
+    assert names[2] == f"{'y' * 78}🙂…"
 
 
 def test_state_is_private_and_failures_never_reach_claude_code(server, tmp_path, monkeypatch):

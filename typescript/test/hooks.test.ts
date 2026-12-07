@@ -213,8 +213,10 @@ describe("Claude Code hooks", () => {
     const transcript = join(dir, "transcript.jsonl");
     const lines = [
       { type: "queue-operation" },
-      { type: "user", isMeta: true, message: { role: "user", content: "meta" } },
+      // Longer than one read, so the prompt after it spans chunks.
+      { type: "user", isMeta: true, message: { role: "user", content: "meta ".repeat(30_000) } },
       { type: "user", message: { role: "user", content: "<command-name>/x" } },
+      { type: "user", isCompactSummary: true, message: { role: "user", content: "This session is being continued" } },
       { type: "user", message: { role: "user", content: [{ type: "text", text: "Fix\n  the build" }] } },
       { type: "user", message: { role: "user", content: "later prompt" } },
     ];
@@ -223,11 +225,15 @@ describe("Claude Code hooks", () => {
     await run("UserPromptSubmit", { prompt: "Continue", transcript_path: transcript });
     await run("SessionEnd", { reason: "other" });
     await run("UserPromptSubmit", { prompt: "x ".repeat(60) });
+    await run("SessionEnd", { reason: "other" });
+    // Shortened by code point, so the emoji at the cut is kept whole.
+    await run("UserPromptSubmit", { prompt: `${"y".repeat(78)}🙂 more` });
 
     const names = server.requests.filter((r) => r.path === "/exec/traces").map((r) => r.body.name);
     expect(names[0]).toBe("Fix the build");
     expect(names[1]).toHaveLength(80);
     expect(names[1].endsWith("…")).toBe(true);
+    expect(names[2]).toBe(`${"y".repeat(78)}🙂…`);
   });
 
   // An unreachable server is retried for the SDK's 5 s budget, within Claude Code's 15 s limit.
