@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.0
 
 - End each turn with Claude's reply and the model step that produced it, so Sovara can judge
   finished turns. Requires `@sovara/sdk` 0.13 or newer.
