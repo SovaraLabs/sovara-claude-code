@@ -8,10 +8,10 @@ after 5 s. Lesson retrieval asks the organization's helper model and gets longer
 
 from __future__ import annotations
 
-import contextlib
 import json
 import logging
 import os
+import threading
 import time
 from typing import Any
 
@@ -37,9 +37,8 @@ from sovara_claude_code import _project, _state
 
 logger = logging.getLogger("sovara_claude_code")
 
-# Lesson retrieval, retries included, ends this long after the hook starts. A retry's backoff (at
-# most 8 s) can begin just before, which still fits, with process start-up, in the 30 s Claude
-# Code gives UserPromptSubmit (hooks/hooks.json).
+# Lesson retrieval, retries included, ends this long after the hook starts, leaving room in the
+# 30 s Claude Code gives UserPromptSubmit (hooks/hooks.json) for starting the turn and flushing.
 LESSONS_TIMEOUT_SECONDS = 15.0  # Same in typescript/src/hooks.ts.
 # How long a hook waits, before exiting, for reports the SDK sends in the background.
 FLUSH_SECONDS = 5.0
@@ -208,9 +207,9 @@ def _new_state(event: dict[str, Any], http_client: httpx.Client | None) -> dict[
         "project_source": source,
         "turn": None,
         "prompt": None,
-        # A resumed session without state (pruned) has its input already, and the server keeps
-        # the latest one.
-        "input_set": event.get("source") == "resume",
+        "input_set": False,
+        # Where Claude Code started; commands run from its Bash tool don't get CLAUDE_PROJECT_DIR.
+        "project_dir": os.environ.get("CLAUDE_PROJECT_DIR", "").strip() or _project.cwd_of(event),
     }
     _state.save(event["session_id"], state)
     return state
@@ -238,40 +237,34 @@ def _start_turn(
         return sovara.export_recording()
 
 
-@contextlib.contextmanager
-def _lessons_client(http_client: httpx.Client | None, deadline: float):
-    """Yield the caller's client, else one whose requests all end by deadline (monotonic).
-
-    The SDK retries a timed-out retrieval, so a timeout per request could keep the prompt
-    waiting until Claude Code stops the hook.
-    """
-    if http_client is not None:
-        yield http_client
-        return
-
-    def limit(request: httpx.Request) -> None:
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            raise LessonsTimeout
-        request.extensions["timeout"] = httpx.Timeout(remaining).as_dict()
-
-    with httpx.Client(event_hooks={"request": [limit]}) as client:
-        yield client
-
-
 def _retrieve(
     handle: str, context: str, http_client: httpx.Client | None, deadline: float
 ) -> LessonContext | None:
     """Retrieve lessons in the handle's recording, giving up at deadline (monotonic).
 
+    The SDK retries a timed-out retrieval and waits out a server's Retry-After, so retrieval
+    runs on a daemon thread that is abandoned at the deadline; the hook process exits soon after.
+
     Raises:
         LessonsTimeout: Retrieval did not finish in time.
     """
-    with (
-        _lessons_client(http_client, deadline) as client,
-        sovara.resume_recording(handle, http_client=client),
-    ):
-        return sovara.retrieve_lessons(context)
+    outcome: dict[str, Any] = {}
+
+    def run() -> None:
+        try:
+            with sovara.resume_recording(handle, http_client=http_client):
+                outcome["lessons"] = sovara.retrieve_lessons(context)
+        except BaseException as exc:  # Re-raised in the calling thread.
+            outcome["error"] = exc
+
+    worker = threading.Thread(target=run, name="sovara-lessons", daemon=True)
+    worker.start()
+    worker.join(max(deadline - time.monotonic(), 0))
+    if worker.is_alive():
+        raise LessonsTimeout
+    if "error" in outcome:
+        raise outcome["error"]
+    return outcome.get("lessons")
 
 
 def user_prompt_submit(

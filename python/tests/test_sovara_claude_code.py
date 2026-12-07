@@ -11,7 +11,6 @@ import pytest
 from sovara_claude_code import _state, handle
 from sovara_claude_code.__main__ import main
 from sovara_claude_code._hooks import (
-    LESSONS_TIMEOUT_SECONDS,
     NO_LESSONS,
     NO_SESSION,
     NO_SESSION_ID,
@@ -357,15 +356,14 @@ def own_clients(server, monkeypatch):
     return fake
 
 
-def test_lesson_retrieval_gets_longer_than_recording_requests(own_clients):
+def test_lesson_retrieval_isnt_held_to_the_recording_limit(own_clients):
     fake = own_clients
     handle(_event("SessionStart", source="startup"))
     assert handle(_event("UserPromptSubmit", prompt="hi")) is not None
 
     assert fake.timeouts["turns"] == 5.0  # the SDK's limit inside short_retries()
-    assert (
-        LESSONS_TIMEOUT_SECONDS - 1 < fake.timeouts["lesson-retrievals"] <= LESSONS_TIMEOUT_SECONDS
-    )
+    # Retrieval runs outside short_retries(); LESSONS_TIMEOUT_SECONDS bounds it as a whole.
+    assert fake.timeouts["lesson-retrievals"] > 5.0
 
 
 def test_a_retried_lesson_retrieval_ends_at_the_lessons_timeout(own_clients, monkeypatch):
@@ -445,11 +443,12 @@ def test_the_plugins_own_commands_get_no_lessons_and_dont_count(server):
     assert (state["prompts"], state["prompts_with_lessons"]) == (1, 1)
 
 
-def test_a_resumed_session_keeps_its_trace_input(server):
+def test_a_session_without_state_sets_its_trace_input(server):
+    # e.g. `claude --resume --fork-session`, which starts a new session and trace.
     fake, client = server
     handle(_event("SessionStart", source="resume"), client)
     handle(_event("UserPromptSubmit", prompt="And one more thing"), client)
-    assert "/exec/log-fields" not in fake.paths()
+    assert "/exec/log-fields" in fake.paths()
 
 
 def test_status_shows_the_project_its_source_and_the_trace(server, monkeypatch, capsys):
@@ -501,7 +500,7 @@ def test_project_switches_the_session_and_saves_the_choice(
     state = _state.load("s1")
     assert (state["project"], state["project_source"], state["input_set"]) == (
         "Lending team",
-        "switched in this session",
+        "a switch in this session",
         False,
     )
     monkeypatch.setattr(
@@ -510,7 +509,7 @@ def test_project_switches_the_session_and_saves_the_choice(
     )
     assert main(["projects"]) == 0
     assert capsys.readouterr().out.splitlines()[:4] == [
-        "This session records to: Lending team (from switched in this session)",
+        "This session records to: Lending team (from a switch in this session)",
         "Projects you can record to:",
         " * Lending team  (1 trace)",
         "   my-repo  (3 traces)",
@@ -588,3 +587,24 @@ def test_a_resumed_session_reopens_its_trace_in_its_own_project(server, own_clie
     assert opened == ["my-repo", "Lending team", "Lending team"]
     state = _state.load("s1")
     assert (state["closed"], state["prompts"]) == (False, 2)
+
+
+def test_save_goes_to_the_sessions_project_dir_not_the_cwd(
+    server, own_clients, tmp_path, monkeypatch
+):
+    fake, client = server
+    repo = tmp_path / "repo"
+    (repo / "src").mkdir(parents=True)
+    monkeypatch.setattr(
+        "sovara_claude_code._commands.accessible_projects", lambda: [{"name": "Lending team"}]
+    )
+    # Hooks get CLAUDE_PROJECT_DIR; the Bash tool doesn't, and Claude may have cd'd elsewhere.
+    monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(repo))
+    handle(_event("SessionStart", source="startup"), client)
+    monkeypatch.delenv("CLAUDE_PROJECT_DIR")
+    monkeypatch.chdir(repo / "src")
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "s1")
+
+    assert main(["use-project", "Lending", "team", "--save", "team"]) == 0
+    assert (repo / ".claude" / "settings.json").exists()
+    assert not (repo / "src" / ".claude").exists()

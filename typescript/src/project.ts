@@ -43,9 +43,13 @@ export function folderProject(event: Record<string, unknown>): string {
   return process.env.SOVARA_PROJECT?.trim() || basename(cwdOf(event)) || "claude-code";
 }
 
-/** The directory whose .claude folder holds project settings: Claude Code's. */
+/**
+ * The directory whose .claude folder holds project settings: Claude Code's project directory
+ * (CLAUDE_PROJECT_DIR in hooks; commands pass the one their session recorded), else the Git
+ * repository's root, else cwd.
+ */
 function root(cwd: string): string {
-  return process.env.CLAUDE_PROJECT_DIR?.trim() || cwd;
+  return process.env.CLAUDE_PROJECT_DIR?.trim() || git(cwd, "rev-parse", "--show-toplevel") || cwd;
 }
 
 /** The Claude Code settings file of a save scope. */

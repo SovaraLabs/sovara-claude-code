@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -65,11 +65,28 @@ describe("plugin commands", () => {
     expect([load("s1")!.prompts, load("s1")!.prompts_with_lessons]).toEqual([1, 1]);
   });
 
-  it("keeps a resumed session's trace input", async () => {
+  it("sets the trace input of a session without state, such as a forked resume", async () => {
     const server = fakeServer();
     await handle(event("SessionStart", { source: "resume" }), { fetch: server.fetch });
     await handle(event("UserPromptSubmit", { prompt: "And one more thing" }), { fetch: server.fetch });
-    expect(server.paths()).not.toContain("/exec/log-fields");
+    expect(server.paths()).toContain("/exec/log-fields");
+  });
+
+  it("saves to the session's project directory, not the cwd", async () => {
+    const server = fakeServer();
+    vi.stubGlobal("fetch", server.fetch);
+    const repo = join(dir, "repo");
+    mkdirSync(join(repo, "src"), { recursive: true });
+    // Hooks get CLAUDE_PROJECT_DIR; the Bash tool doesn't, and Claude may have cd'd elsewhere.
+    vi.stubEnv("CLAUDE_PROJECT_DIR", repo);
+    await handle(event("SessionStart", { source: "startup" }), { fetch: server.fetch });
+    vi.stubEnv("CLAUDE_PROJECT_DIR", "");
+    vi.stubEnv("CLAUDE_CODE_SESSION_ID", "s1");
+
+    await useProject(["Lending", "team", "--save", "team", "--create"], undefined);
+    expect(existsSync(join(repo, ".claude", "settings.json"))).toBe(true);
+    expect(existsSync(join(repo, "src", ".claude"))).toBe(false);
+    vi.unstubAllGlobals();
   });
 
   it("shows the project, where it came from, the trace and the lessons", async () => {
@@ -109,8 +126,8 @@ describe("plugin commands", () => {
       permissions: { allow: ["Read"] }, env: { SOVARA_PROJECT: "Lending team" },
     });
     const state = load("s1")!;
-    expect([state.project, state.project_source, state.input_set]).toEqual(["Lending team", "switched in this session", false]);
-    expect(projects().split("\n")[0]).toBe("This session records to: Lending team (from switched in this session)");
+    expect([state.project, state.project_source, state.input_set]).toEqual(["Lending team", "a switch in this session", false]);
+    expect(projects().split("\n")[0]).toBe("This session records to: Lending team (from a switch in this session)");
     await expect(useProject(["x", "--save", "everywhere"])).rejects.toBeInstanceOf(UsageError);
     vi.unstubAllGlobals();
   });

@@ -71,11 +71,6 @@ def save(session_id: str, state: dict[str, Any]) -> None:
         raise
 
 
-def delete(session_id: str) -> None:
-    """Forget the session's state."""
-    _path(session_id).unlink(missing_ok=True)
-
-
 def prune() -> None:
     """Delete state files of sessions that ended without SessionEnd."""
     cutoff = time.time() - STALE_AFTER_SECONDS

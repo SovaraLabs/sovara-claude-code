@@ -26,7 +26,9 @@ Bring your team's domain knowledge into Claude Code and review agent sessions to
    /plugin install sovara-recording@sovara-claude-code
    ```
 
-   Restart Claude Code to activate the hooks.
+   Restart Claude Code to activate the hooks. When you update the plugin, upgrade
+   `sovara-claude-code` too (`uv tool upgrade sovara-claude-code` or
+   `npm update -g @sovara/claude-code`): the plugin's commands need a matching version.
 
 ## Choosing the project
 

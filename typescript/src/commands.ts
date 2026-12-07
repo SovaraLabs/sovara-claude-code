@@ -11,11 +11,13 @@ import { NO_SESSION, open } from "./hooks.js";
 import { projectChoice, SAVE_SCOPES, saveProject, type SaveScope } from "./project.js";
 import { load, save, type SessionState } from "./state.js";
 
-export const SWITCHED = "switched in this session";
+export const SWITCHED = "a switch in this session";
 /** A recording handle is the SDK's versioned token: this prefix and base64 JSON. */
 const HANDLE_PREFIX = "sovara-recording-1.";
 
 const sessionId = () => process.env.CLAUDE_CODE_SESSION_ID?.trim() ?? "";
+/** Claude Code's project directory as the session's hooks saw it, else the cwd. */
+const projectDir = (state: SessionState | null) => state?.project_dir || process.cwd();
 
 function handleFields(handle: string): Record<string, unknown> {
   if (!handle.startsWith(HANDLE_PREFIX)) return {};
@@ -109,9 +111,10 @@ async function switchProject(id: string, state: SessionState, project: string): 
 }
 
 /** The project this session (or a new session here) records to, and the others. */
-export function projects(cwd: string = process.cwd()): string {
+export function projects(cwdArg?: string): string {
   const id = sessionId();
   const state = id ? load(id) : null;
+  const cwd = cwdArg ?? projectDir(state);
   const [current, source] = state?.project
     ? [state.project, state.project_source ?? "an older version"]
     : projectChoice({ cwd });
@@ -125,9 +128,10 @@ export function projects(cwd: string = process.cwd()): string {
  * project that doesn't exist yet. Rejects with a UsageError on bad arguments or a name that isn't a
  * project (see checkExists()).
  */
-export async function useProject(args: string[], cwd: string = process.cwd()): Promise<string> {
+export async function useProject(args: string[], cwdArg?: string): Promise<string> {
   const id = sessionId();
   let state = id ? load(id) : null;
+  const cwd = cwdArg ?? projectDir(state);
   const current = state?.project ?? null;
   let scope: SaveScope | null = null;
   const at = args.indexOf("--save");

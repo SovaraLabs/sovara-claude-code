@@ -21,13 +21,18 @@ from sovara.integration import short_retries
 from sovara_claude_code import _hooks, _state
 from sovara_claude_code._project import SAVE_SCOPES, project_choice, save_project
 
-SWITCHED = "switched in this session"
+SWITCHED = "a switch in this session"
 # A recording handle is the SDK's versioned token: this prefix and base64 JSON.
 _HANDLE_PREFIX = "sovara-recording-1."
 
 
 class UsageError(Exception):
     """Arguments the person can correct; the message is shown as is."""
+
+
+def _project_dir(state: dict[str, Any] | None) -> str:
+    """Return Claude Code's project directory as the session's hooks saw it, else the cwd."""
+    return str((state or {}).get("project_dir") or os.getcwd())
 
 
 def _session_id() -> str:
@@ -158,9 +163,9 @@ def _check_exists(name: str) -> None:
 
 def projects(cwd: str | None = None) -> str:
     """Show the project this session (or a new session here) records to, and the others."""
-    cwd = cwd or os.getcwd()
     session_id = _session_id()
     state = _state.load(session_id) if session_id else None
+    cwd = cwd or _project_dir(state)
     if state and state.get("project"):
         current, source = state["project"], state.get("project_source") or "an older version"
         head = f"This session records to: {current} (from {source})"
@@ -181,9 +186,9 @@ def use_project(args: list[str], cwd: str | None = None) -> str:
         SovaraConfigError: The server rejected the new recording.
         RecordingError: The server could not open the new recording.
     """
-    cwd = cwd or os.getcwd()
     session_id = _session_id()
     state = _state.load(session_id) if session_id else None
+    cwd = cwd or _project_dir(state)
     current = state.get("project") if state else None
     scope = None
     if "--save" in args:

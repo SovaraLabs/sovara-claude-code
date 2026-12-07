@@ -15,13 +15,15 @@ export type SessionState = {
   session: string;
   /** The Sovara project the session records to; absent in state written by older versions. */
   project?: string;
-  /** Where the project came from, e.g. ".claude/settings.json" or "switched in this session". */
+  /** Where the project came from, e.g. ".claude/settings.json" or "a switch in this session". */
   project_source?: string;
   /** Whether the trace input is set; absent in state written by older versions. */
   input_set?: boolean;
   /** Prompts in this session, and how many of them got lessons; the plugin's commands aside. */
   prompts?: number;
   prompts_with_lessons?: number;
+  /** Claude Code's project directory, which commands run from its Bash tool don't get. */
+  project_dir?: string;
   /** Whether SessionEnd closed the recording; a resumed session reopens it. */
   closed?: boolean;
   turn: string | null;
@@ -86,10 +88,6 @@ export function save(sessionId: string, state: SessionState): void {
     rmSync(tmp, { force: true });
     throw error;
   }
-}
-
-export function remove(sessionId: string): void {
-  rmSync(statePath(sessionId), { force: true });
 }
 
 /** Delete state files of sessions that ended without SessionEnd. */

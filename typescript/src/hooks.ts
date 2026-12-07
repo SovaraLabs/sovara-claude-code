@@ -27,7 +27,7 @@ import {
   type Usage,
 } from "@sovara/sdk";
 import { flushRecordings, jsonValue, withShortRetries } from "@sovara/sdk/integration";
-import { folderProject, projectChoice } from "./project.js";
+import { cwdOf, folderProject, projectChoice } from "./project.js";
 import { load, prune, save, type SessionState } from "./state.js";
 
 export type HookEvent = { hook_event_name?: string; session_id?: string; [field: string]: unknown };
@@ -171,7 +171,6 @@ function loadState(event: SessionEvent): ProjectState | null {
   return upgraded;
 }
 
-/** Open the session's recording and save its state; the project is kept for the session. */
 /** Reopen a resumed session's trace in its own project, keeping its input and counters. */
 async function reopen(event: SessionEvent, state: ProjectState, options: Options): Promise<ProjectState> {
   const reopened = { ...state, session: await open(state.project, event, options), turn: null, closed: false };
@@ -186,6 +185,7 @@ async function active(event: SessionEvent, options: Options): Promise<ProjectSta
   return state.closed ? reopen(event, state, options) : state;
 }
 
+/** Open the session's recording and save its state; the project is kept for the session. */
 async function newState(event: SessionEvent, options: Options): Promise<ProjectState> {
   const [project, source] = projectChoice(event, true);
   const state = {
@@ -194,8 +194,9 @@ async function newState(event: SessionEvent, options: Options): Promise<ProjectS
     project_source: source,
     turn: null,
     prompt: null,
-    // A resumed session's trace already has its input, and the server keeps the latest one.
-    input_set: event.source === "resume",
+    input_set: false,
+    // Where Claude Code started; commands run from its Bash tool don't get CLAUDE_PROJECT_DIR.
+    project_dir: process.env.CLAUDE_PROJECT_DIR?.trim() || cwdOf(event),
   };
   save(event.session_id, state);
   return state;
