@@ -483,13 +483,13 @@ def test_the_plugins_own_commands_get_no_lessons_and_dont_count(server):
     fake, client = server
     handle(_event("SessionStart", source="startup"), client)
 
-    assert handle(_event("UserPromptSubmit", prompt="/sovara-recording:status"), client) is None
+    assert handle(_event("UserPromptSubmit", prompt="/sovara:status"), client) is None
     handle(_event("UserPromptSubmit", prompt="Fix the build"), client)
 
     assert fake.paths().count("/lesson-retrievals") == 1
     inputs = [b["payload"]["trace_input"] for p, b in fake.requests if p == "/exec/log-fields"]
     # The command is the input only until the first real prompt replaces it.
-    assert inputs == ["/sovara-recording:status", "Fix the build"]
+    assert inputs == ["/sovara:status", "Fix the build"]
     state = _state.load("s1")
     assert (state["prompts"], state["prompts_with_lessons"]) == (1, 1)
 
@@ -518,7 +518,7 @@ def test_status_shows_the_project_its_source_and_the_trace(server, monkeypatch, 
         "Project page: <server>/project/project-1",
         "This session's trace: <server>/project/project-1/trace/trace-1",
         "Lessons added to 1 of 1 prompts in this session.",
-        "Switch project: /sovara-recording:use-project <name> [--save local|team|user]",
+        "Switch project: /sovara:use-project <name> [--save local|team|user]",
     ]
     statusline = json.dumps({"session_id": "s1"})
     monkeypatch.setattr("sys.stdin", __import__("io").StringIO(statusline))
@@ -614,9 +614,9 @@ def test_a_saved_project_wins_in_claude_codes_order(tmp_path, monkeypatch):
 def test_task_commands_get_lessons_and_info_replies_are_not_the_output(server):
     fake, client = server
     handle(_event("SessionStart", source="startup"), client)
-    handle(_event("UserPromptSubmit", prompt="/sovara-recording:fix-issue 12"), client)
+    handle(_event("UserPromptSubmit", prompt="/sovara:fix-issue 12"), client)
     handle(_event("Stop", last_assistant_message="Fixed issue 12."), client)
-    handle(_event("UserPromptSubmit", prompt="/sovara-recording:status"), client)
+    handle(_event("UserPromptSubmit", prompt="/sovara:status"), client)
     handle(_event("Stop", last_assistant_message="Sovara project: my-repo"), client)
     # Claude Code's own /status isn't this plugin's command.
     handle(_event("UserPromptSubmit", prompt="/status"), client)

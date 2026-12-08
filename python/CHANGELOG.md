@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Breaking: the plugin is named `sovara`, so its commands are `/sovara:status` and so on. Reinstall it:
+  `/plugin uninstall sovara-recording@sovara-claude-code`, then `/plugin install sovara@sovara-claude-code`.
+
 ## 0.3.0
 
 - End each turn with Claude's reply and the model step that produced it, so Sovara can judge

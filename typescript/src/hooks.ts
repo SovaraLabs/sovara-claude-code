@@ -60,7 +60,7 @@ export const NO_LESSONS = "No Sovara lessons apply to this question.";
  * This plugin's informational slash commands (plugin/commands). /propose-lesson and /fix-issue are
  * real tasks and are treated like any prompt.
  */
-const INFO_COMMANDS = new Set(["status", "projects", "use-project", "find-lessons"].map((name) => `/sovara-recording:${name}`));
+const INFO_COMMANDS = new Set(["status", "projects", "use-project", "find-lessons"].map((name) => `/sovara:${name}`));
 
 /** Whether the prompt runs one of this plugin's informational slash commands. */
 export function infoCommand(prompt: string): boolean {
