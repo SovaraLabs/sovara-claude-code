@@ -58,7 +58,7 @@ NO_LESSONS = "No Sovara lessons apply to this question."
 # This plugin's informational slash commands (plugin/commands). /propose-lesson and /fix-issue
 # are real tasks and are treated like any prompt.
 INFO_COMMANDS = {
-    f"/sovara-recording:{name}" for name in ("status", "projects", "use-project", "find-lessons")
+    f"/sovara:{name}" for name in ("status", "projects", "use-project", "find-lessons")
 }
 
 

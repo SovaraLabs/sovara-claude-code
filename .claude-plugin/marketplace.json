@@ -5,7 +5,7 @@
   },
   "plugins": [
     {
-      "name": "sovara-recording",
+      "name": "sovara",
       "source": "./plugin",
       "description": "Bring your team's domain knowledge into Claude Code and review agent sessions together with Sovara.",
       "version": "0.3.0"

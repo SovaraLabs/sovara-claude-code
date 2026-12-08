@@ -59,13 +59,13 @@ describe("plugin commands", () => {
   it("gives the plugin's own commands no lessons and doesn't count them", async () => {
     const server = fakeServer();
     await handle(event("SessionStart", { source: "startup" }), { fetch: server.fetch });
-    expect(await handle(event("UserPromptSubmit", { prompt: "/sovara-recording:status" }), { fetch: server.fetch })).toBeNull();
+    expect(await handle(event("UserPromptSubmit", { prompt: "/sovara:status" }), { fetch: server.fetch })).toBeNull();
     await handle(event("UserPromptSubmit", { prompt: "Fix the build" }), { fetch: server.fetch });
 
     expect(server.paths().filter((p) => p === "/lesson-retrievals")).toHaveLength(1);
     const inputs = server.requests.filter((r) => r.path === "/exec/log-fields").map((r) => r.body.payload.trace_input);
     // The command is the input only until the first real prompt replaces it.
-    expect(inputs).toEqual(["/sovara-recording:status", "Fix the build"]);
+    expect(inputs).toEqual(["/sovara:status", "Fix the build"]);
     expect([load("s1")!.prompts, load("s1")!.prompts_with_lessons]).toEqual([1, 1]);
   });
 
@@ -114,7 +114,7 @@ describe("plugin commands", () => {
       "Project page: <server>/project/project-1",
       "This session's trace: <server>/project/project-1/trace/trace-1",
       "Lessons added to 1 of 1 prompts in this session.",
-      "Switch project: /sovara-recording:use-project <name> [--save local|team|user]",
+      "Switch project: /sovara:use-project <name> [--save local|team|user]",
     ]);
     expect(statusline({ session_id: "s1" })).toBe("Sovara: Lending team · lessons on 1/1 prompts");
     expect(statusline({})).toBe("Sovara: not recording");
@@ -154,9 +154,9 @@ describe("plugin commands", () => {
     const server = fakeServer();
     const run = (name: string, fields: Record<string, unknown>) => handle(event(name, fields), { fetch: server.fetch });
     await run("SessionStart", { source: "startup" });
-    await run("UserPromptSubmit", { prompt: "/sovara-recording:fix-issue 12" });
+    await run("UserPromptSubmit", { prompt: "/sovara:fix-issue 12" });
     await run("Stop", { last_assistant_message: "Fixed issue 12." });
-    await run("UserPromptSubmit", { prompt: "/sovara-recording:status" });
+    await run("UserPromptSubmit", { prompt: "/sovara:status" });
     await run("Stop", { last_assistant_message: "Sovara project: my-repo" });
     // Claude Code's own /status isn't this plugin's command.
     await run("UserPromptSubmit", { prompt: "/status" });

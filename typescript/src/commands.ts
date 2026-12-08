@@ -41,7 +41,7 @@ export function traceUrl(state: SessionState): string | null {
 /** Describe the current session's recording: project, where it came from, trace and lessons. */
 export function status(): string {
   const id = sessionId();
-  if (!id) return "Not in a Claude Code session: run this from Claude Code (/sovara-recording:status).";
+  if (!id) return "Not in a Claude Code session: run this from Claude Code (/sovara:status).";
   const state = load(id);
   if (!state) return NO_SESSION;
   const lines = [`Sovara project: ${state.project} (from ${state.project_source})`];
@@ -50,7 +50,7 @@ export function status(): string {
   }
   if (state.pending_project) lines.push(`Switching to ${state.pending_project} at your next prompt.`);
   lines.push(`Lessons added to ${state.prompts_with_lessons ?? 0} of ${state.prompts ?? 0} prompts in this session.`);
-  lines.push("Switch project: /sovara-recording:use-project <name> [--save local|team|user]");
+  lines.push("Switch project: /sovara:use-project <name> [--save local|team|user]");
   return lines.join("\n");
 }
 
@@ -75,7 +75,7 @@ function list(current: string | null): string[] {
     const traces = Number(project.num_traces) || 0;
     lines.push(` ${name === current ? "*" : " "} ${name}  (${traces} trace${traces === 1 ? "" : "s"})`);
   }
-  lines.push("Switch with: /sovara-recording:use-project <name>; add --create for a new project.");
+  lines.push("Switch with: /sovara:use-project <name>; add --create for a new project.");
   return lines;
 }
 
