@@ -64,7 +64,7 @@ def status() -> str:
     """Describe the current session's recording: project, where it came from, trace and lessons."""
     session_id = _session_id()
     if not session_id:
-        return "Not in a Claude Code session: run this from Claude Code (/sovara-recording:status)."
+        return "Not in a Claude Code session: run this from Claude Code (/sovara:status)."
     state = _state.load(session_id)
     if state is None:
         return _state.NO_SESSION
@@ -79,7 +79,7 @@ def status() -> str:
         lines.append(f"Switching to {state['pending_project']} at your next prompt.")
     prompts, with_lessons = state.get("prompts", 0), state.get("prompts_with_lessons", 0)
     lines.append(f"Lessons added to {with_lessons} of {prompts} prompts in this session.")
-    lines.append("Switch project: /sovara-recording:use-project <name> [--save local|team|user]")
+    lines.append("Switch project: /sovara:use-project <name> [--save local|team|user]")
     return "\n".join(lines)
 
 
@@ -108,9 +108,7 @@ def _list(current: str | None) -> list[str]:
         marker = "*" if name == current else " "
         traces = int(project.get("num_traces") or 0)
         lines.append(f" {marker} {name}  ({traces} trace{'' if traces == 1 else 's'})")
-    lines.append(
-        "Switch with: /sovara-recording:use-project <name>; add --create for a new project."
-    )
+    lines.append("Switch with: /sovara:use-project <name>; add --create for a new project.")
     return lines
 
 

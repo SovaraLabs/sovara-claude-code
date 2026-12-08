@@ -8,7 +8,7 @@ The current Sovara project:
 !`sovara-claude-code status`
 
 Issue number: "$ARGUMENTS". If it is empty, ask which issue to fix and suggest
-/sovara-recording:issues to list them.
+/sovara:issues to list them.
 
 Run `sovara issues get <number> --project-id '<project>'` for the project above, then fix what the
 issue describes in this repository. Run the tests that cover what you changed, if the repository has

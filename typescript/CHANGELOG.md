@@ -2,13 +2,15 @@
 
 ## Unreleased
 
+- Breaking: the plugin is named `sovara`, so its commands are `/sovara:status` and so on. Reinstall it:
+  `/plugin uninstall sovara-recording@sovara-claude-code`, then `/plugin install sovara@sovara-claude-code`.
 - Lessons are retrieved within 15 s of the prompt, retries included, outside the short limit used
   for recording, so they reach prompts reliably; the plugin gives prompts 30 s.
 - At session start Claude learns that lessons arrive with each prompt, and can look up lessons
   for another question with `sovara-claude-code find-lessons "<question>"`.
 - The trace's input is the session's first prompt and its output the latest reply.
 - Each reply's model step records the model and the turn's token usage from the transcript.
-- Slash commands: `/sovara-recording:status`, `:projects`, `:use-project` (switch this session from the next prompt, and
+- Slash commands: `/sovara:status`, `:projects`, `:use-project` (switch this session from the next prompt, and
   `--save` the choice), `:find-lessons`, `:propose-lesson` (a lesson proposal linked to the
   session's trace), `:issues` and `:fix-issue`. `sovara-claude-code statusline` shows the project
   in Claude Code's status line.
