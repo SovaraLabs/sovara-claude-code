@@ -1,5 +1,5 @@
 {
-  "name": "sovara-recording",
+  "name": "sovara",
   "version": "0.2.0",
   "description": "Bring your team's domain knowledge into Claude Code and review agent sessions together with Sovara.",
   "author": {

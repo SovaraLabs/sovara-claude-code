@@ -23,7 +23,7 @@ Bring your team's domain knowledge into Claude Code and review agent sessions to
 
    ```text
    /plugin marketplace add SovaraLabs/sovara-claude-code
-   /plugin install sovara-recording@sovara-claude-code
+   /plugin install sovara@sovara-claude-code
    ```
 
    Restart Claude Code to activate the hooks. When you update the plugin, upgrade
@@ -40,9 +40,9 @@ Claude Code in. Repositories with the same name share a project unless you choos
 See and switch the project from Claude Code:
 
 ```text
-/sovara-recording:projects                                  # this session's project and the ones you can use
-/sovara-recording:use-project Lending team                  # record this session there from your next prompt
-/sovara-recording:use-project Lending team --save team      # ...and keep it for everyone on this repository
+/sovara:projects                              # this session's project and the ones you can use
+/sovara:use-project Lending team              # record this session there from your next prompt
+/sovara:use-project Lending team --save team  # ...and keep it for everyone on this repository
 ```
 
 `--save` keeps the choice for new sessions: `local` for you in this repository
@@ -68,13 +68,13 @@ they should apply. Lessons that apply to a prompt are added to it automatically.
 
 | Command | What it does |
 | --- | --- |
-| `/sovara-recording:status` | The session's project, links to it and to this session's trace, and how many prompts got lessons |
-| `/sovara-recording:projects` | The projects you can use, marking the current one |
-| `/sovara-recording:use-project <name>` | Records this session to another project from your next prompt (see above) |
-| `/sovara-recording:find-lessons <question>` | Your team's lessons for a question |
-| `/sovara-recording:propose-lesson <rule>` | Saves a rule or correction as a lesson proposal for your team to review |
-| `/sovara-recording:issues` | Lists the project's open Sovara issues |
-| `/sovara-recording:fix-issue <number>` | Fixes one of those issues in this repository and comments on it |
+| `/sovara:status` | The session's project, links to it and to this session's trace, and how many prompts got lessons |
+| `/sovara:projects` | The projects you can use, marking the current one |
+| `/sovara:use-project <name>` | Records this session to another project from your next prompt (see above) |
+| `/sovara:find-lessons <question>` | Your team's lessons for a question |
+| `/sovara:propose-lesson <rule>` | Saves a rule or correction as a lesson proposal for your team to review |
+| `/sovara:issues` | Lists the project's open Sovara issues |
+| `/sovara:fix-issue <number>` | Fixes one of those issues in this repository and comments on it |
 
 Claude can also look up lessons on its own when a task turns to a new question,
 with `sovara-claude-code find-lessons "<question>"`.
