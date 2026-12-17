@@ -556,10 +556,7 @@ def handle(event: dict[str, Any], http_client: httpx.Client | None = None) -> st
     if handler is None or not event.get("session_id"):
         return None
     try:
-        output = handler(event, http_client)
-        # The hook process exits right after; let reports queued in the background finish.
-        flush_recordings(FLUSH_SECONDS)
-        return output
+        return handler(event, http_client)
     except Exception as exc:
         logger.warning(
             "Sovara Claude Code hook failed event=%s error_type=%s",
@@ -567,6 +564,10 @@ def handle(event: dict[str, Any], http_client: httpx.Client | None = None) -> st
             type(exc).__name__,
         )
         return None
+    finally:
+        # The hook process exits right after; let reports queued in the background finish,
+        # such as a turn's end queued before its step failed to record.
+        flush_recordings(FLUSH_SECONDS)
 
 
 def find_lessons(question: str, http_client: httpx.Client | None = None) -> str:
