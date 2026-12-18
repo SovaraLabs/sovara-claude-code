@@ -82,7 +82,7 @@ function list(current: string | null): string[] {
 /** Refuse a name that isn't one of the user's projects, so a typo doesn't create a project. */
 function checkExists(name: string): void {
   const projects = accessibleProjects();
-  if (!projects) return; // Without the CLI the name can't be checked; the server creates it if needed.
+  if (!projects) return; // Without the CLI the name can't be checked; a switch to a missing project is dropped.
   const names = projects.map((p) => String(p.name ?? ""));
   if (names.includes(name)) return;
   const close = names.find((n) => n.toLowerCase() === name.toLowerCase());

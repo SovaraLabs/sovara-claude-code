@@ -237,7 +237,7 @@ export function traceName(event: HookEvent, prompt: string): string {
  * create, a missing project is created first when signed in with an API key.
  */
 export async function open(
-  project: string, event: SessionEvent, prompt: string, options: Options, create = true,
+  project: string, event: SessionEvent, prompt: string, options: Options, create: boolean,
 ): Promise<string> {
   const openTrace = () => withShortRetries(() => openRecording({
     projectName: project,
@@ -301,7 +301,7 @@ async function createProject(project: string, options: Options): Promise<boolean
 async function reopen(
   event: SessionEvent, state: SessionState, prompt: string, options: Options,
 ): Promise<SessionState> {
-  const reopened = { ...state, session: await open(state.project, event, prompt, options), turn: null, closed: false };
+  const reopened = { ...state, session: await open(state.project, event, prompt, options, true), turn: null, closed: false };
   save(event.session_id, reopened);
   return reopened;
 }
@@ -334,7 +334,8 @@ async function switchProject(
       const kept = { ...state, pending_project: null, pending_create: false };
       save(event.session_id, kept);
       return [kept, `Sovara couldn't switch this session to the project ${project}: the server refused `
-        + `it (check the name and your access). The session still records to ${state.project}.`];
+        + `it (check the name and your access; add --create for a new project). The session still `
+        + `records to ${state.project}.`];
     }
     if (error instanceof RecordingError) return [state, null];
     throw error;
@@ -457,7 +458,7 @@ async function userPromptSubmit(event: SessionEvent, options: Options) {
     const lost = (error instanceof SovaraConfigError && error.status === 403)
       || (error instanceof RecordingError && LOST_RECORDING.has(error.code));
     if (!lost) throw error;
-    state = { ...state, session: await open(state.project, event, prompt, options) };
+    state = { ...state, session: await open(state.project, event, prompt, options, true) };
     turn = await beginTurn(state, prompt, first, options);
   }
   // Saved before retrieving lessons, so later steps join this turn even if retrieval fails.

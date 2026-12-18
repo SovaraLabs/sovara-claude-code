@@ -27,7 +27,7 @@ function fakeServer(refused: string[] = [], missing: string[] = []) {
       return Response.json({ error: "forbidden", message: "No access." }, { status: 403 });
     }
     if (path === "/api/projects") {
-      missing.splice(missing.indexOf(body.name), 1);
+      if (missing.includes(body.name)) missing.splice(missing.indexOf(body.name), 1);
       return Response.json({}, { status: 201 });
     }
     if (path === "/exec/traces" && missing.includes(body.project_name)) {
