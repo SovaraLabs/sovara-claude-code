@@ -3,7 +3,10 @@
 ## Unreleased
 
 - Inside the Sovara plugin, sign in with the plugin's API key setting when `SOVARA_API_KEY` is not
-  set, and point Claude to the Sovara connector's `retrieve` tool for lessons on other questions.
+  set; such a key records to `SOVARA_SERVER_URL` if set, else to the hosted Sovara. Claude is
+  pointed to the Sovara connector's `retrieve` tool for lessons on other questions.
+- With an API key, a session in a repository without a project creates the project first, if the
+  key has the Create projects permission.
 - Runs on Node.js 20 and newer.
 
 ## 0.4.0

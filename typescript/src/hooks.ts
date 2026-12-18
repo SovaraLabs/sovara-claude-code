@@ -230,13 +230,50 @@ export function traceName(event: HookEvent, prompt: string): string {
  * Open a recording of the session's trace; the same session always gets the same trace. The
  * recording opens at a prompt, so the trace is named after the session's first prompt.
  */
-export function open(project: string, event: SessionEvent, prompt: string, options: Options): Promise<string> {
-  return withShortRetries(() => openRecording({
+export async function open(project: string, event: SessionEvent, prompt: string, options: Options): Promise<string> {
+  const openTrace = () => withShortRetries(() => openRecording({
     projectName: project,
     name: traceName(event, prompt),
     traceId: `claude-code:${event.session_id}`,
     fetch: options.fetch,
   }));
+  try {
+    return await openTrace();
+  } catch (error) {
+    if (!(error instanceof RecordingError && error.code === "not_found") || !(await createProject(project, options))) {
+      throw error;
+    }
+    return openTrace();
+  }
+}
+
+/**
+ * Create a missing project with the API key, which needs the Create projects permission: recording
+ * with a key never creates its project, unlike a `sovara login` session. Resolves to whether the
+ * project exists now; false without a key or when the server refuses.
+ */
+async function createProject(project: string, options: Options): Promise<boolean> {
+  const key = process.env.SOVARA_API_KEY?.trim();
+  const url = (process.env.SOVARA_SERVER_URL?.trim() || process.env.SOVARA_EXEC_SERVER_URL?.trim())?.replace(/\/+$/, "");
+  if (!key || !url) return false;
+  try {
+    const response = await (options.fetch ?? fetch)(`${url}/api/projects`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-sovara-agent-token": key,
+        "x-sovara-contract": "app-api",
+        "x-sovara-contract-version": "6",
+      },
+      body: JSON.stringify({ name: project, description: "Claude Code sessions." }),
+      redirect: "manual",
+      signal: AbortSignal.timeout(5_000),
+    });
+    // 409: another session created it first.
+    return response.status === 201 || response.status === 409;
+  } catch {
+    return false;
+  }
 }
 
 /** Reopen a resumed session's trace in its own project, keeping its input and counters. */
