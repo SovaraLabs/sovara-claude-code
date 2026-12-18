@@ -17,7 +17,7 @@ const HEALTH = {
 
 /** A fake exec server answering the runner-api 6 routes the hooks use. */
 function fakeServer(lessonText: string | null = "Run the tests first.") {
-  const requests: Array<{ path: string; body: Record<string, any>; headers: Headers }> = [];
+  const requests: Array<{ url: string; path: string; body: Record<string, any>; headers: Headers }> = [];
   const lost = {
     recordings: 0, failingTurns: 0, failingStatus: 500, failingLessons: false, lessonStatus: 500, failingOpens: 0,
     failingRecords: 0, turns: 0, lessons: lessonText, missingProject: false, projectStatus: 201,
@@ -26,7 +26,7 @@ function fakeServer(lessonText: string | null = "Run the tests first.") {
     const path = new URL(String(input)).pathname;
     if (path === "/exec/health") return Response.json(HEALTH);
     const body = JSON.parse(String(init?.body ?? "{}"));
-    requests.push({ path, body, headers: new Headers(init?.headers) });
+    requests.push({ url: String(input), path, body, headers: new Headers(init?.headers) });
     if (path === "/exec/traces" && lost.failingOpens > 0) {
       lost.failingOpens -= 1;
       return Response.json({ error: "internal_error", message: "x" }, { status: 500 });
@@ -334,18 +334,6 @@ describe("Claude Code hooks", () => {
     expect(await agentTokens("svra_key_env")).toEqual(["svra_key_env"]);
   });
 
-  it("records a key from the plugin's setting to the hosted Sovara unless a URL is set", () => {
-    const env = (vars: NodeJS.ProcessEnv) => {
-      const result: NodeJS.ProcessEnv = { CLAUDE_PLUGIN_OPTION_API_KEY: "svra_key_setting", ...vars };
-      usePluginApiKey(result);
-      return result.SOVARA_SERVER_URL;
-    };
-    expect(env({})).toBe("https://app.sovara-labs.com");
-    expect(env({ SOVARA_SERVER_URL: "https://sovara.example" })).toBe("https://sovara.example");
-    expect(env({ SOVARA_EXEC_SERVER_URL: "https://exec.example" })).toBeUndefined();
-    expect(env({ SOVARA_API_KEY: "svra_key_env" })).toBeUndefined();
-  });
-
   it("creates a missing project with the API key, then records to it", async () => {
     vi.stubEnv("SOVARA_API_KEY", "svra_key_env");
     for (const [status, opened] of [[201, true], [403, false]] as const) {
@@ -357,6 +345,24 @@ describe("Claude Code hooks", () => {
       expect(created?.headers.get("x-sovara-agent-token")).toBe("svra_key_env");
       expect(server.paths().includes("/turns")).toBe(opened);
     }
+  });
+
+  it("creates the project on the server the SDK records to", async () => {
+    vi.stubEnv("SOVARA_API_KEY", "svra_key_env");
+    let sessions = 0;
+    const created = async () => {
+      const server = fakeServer();
+      sessions += 1;
+      server.lost.missingProject = true;
+      await handle(event("UserPromptSubmit", { session_id: `s-${sessions}`, prompt: "hi" }), { fetch: server.fetch });
+      return server.requests.find((r) => r.path === "/api/projects")?.url;
+    };
+    expect(await created()).toBe("http://exec.test/api/projects");
+    vi.stubEnv("SOVARA_EXEC_SERVER_URL", "");
+    expect(await created()).toBe("https://app.sovara-labs.com/api/projects");
+    mkdirSync(join(dir, ".sovara"), { recursive: true });
+    writeFileSync(join(dir, ".sovara", "app_session.json"), JSON.stringify({ version: 1, origin: "https://sovara.example/" }));
+    expect(await created()).toBe("https://sovara.example/api/projects");
   });
 
   it("names the trace after the session's first prompt", async () => {

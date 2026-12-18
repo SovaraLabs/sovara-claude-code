@@ -6,7 +6,9 @@
  * are swallowed, and recording requests run inside withShortRetries(), which gives each up after
  * 5 s. Lesson retrieval asks the organization's helper model and gets longer.
  */
-import { closeSync, fstatSync, openSync, readSync, statSync } from "node:fs";
+import { closeSync, fstatSync, openSync, readFileSync, readSync, statSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import {
   closeRecording,
@@ -74,6 +76,9 @@ export function infoCommand(prompt: string): boolean {
 export class LessonsTimeout extends Error {
   override name = "LessonsTimeout";
 }
+
+/** Where the SDK records without SOVARA_SERVER_URL or a `sovara login` sign-in. */
+const HOSTED_URL = "https://app.sovara-labs.com";
 
 /** Errors meaning the recording no longer exists; an unknown write token is a 403 SovaraConfigError. */
 const LOST_RECORDING = new Set(["recording_inactive", "not_found"]);
@@ -247,6 +252,20 @@ export async function open(project: string, event: SessionEvent, prompt: string,
   }
 }
 
+/** Where the SDK sends recordings: SOVARA_SERVER_URL, then the `sovara login` server, then hosted Sovara. */
+function sovaraUrl(): string {
+  const configured = process.env.SOVARA_SERVER_URL?.trim() || process.env.SOVARA_EXEC_SERVER_URL?.trim();
+  let signedIn: unknown;
+  try {
+    const session = JSON.parse(readFileSync(join(homedir(), ".sovara", "app_session.json"), "utf8"));
+    if (session?.version === 1) signedIn = session.origin;
+  } catch {
+    // Not signed in.
+  }
+  const url = configured || (typeof signedIn === "string" && /^https?:\/\//.test(signedIn) ? signedIn : HOSTED_URL);
+  return url.replace(/\/+$/, "");
+}
+
 /**
  * Create a missing project with the API key, which needs the Create projects permission: recording
  * with a key never creates its project, unlike a `sovara login` session. Resolves to whether the
@@ -254,8 +273,8 @@ export async function open(project: string, event: SessionEvent, prompt: string,
  */
 async function createProject(project: string, options: Options): Promise<boolean> {
   const key = process.env.SOVARA_API_KEY?.trim();
-  const url = (process.env.SOVARA_SERVER_URL?.trim() || process.env.SOVARA_EXEC_SERVER_URL?.trim())?.replace(/\/+$/, "");
-  if (!key || !url) return false;
+  if (!key) return false;
+  const url = sovaraUrl();
   try {
     const response = await (options.fetch ?? fetch)(`${url}/api/projects`, {
       method: "POST",

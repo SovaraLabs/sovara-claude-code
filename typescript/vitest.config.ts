@@ -6,5 +6,6 @@ export default defineConfig({
     include: ["test/**/*.test.ts"],
     clearMocks: true,
     restoreMocks: true,
+    unstubEnvs: true,
   },
 });
