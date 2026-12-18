@@ -23,15 +23,28 @@ jobs:
           uv run ruff format --check .
 
   typescript:
-    name: TypeScript
+    name: TypeScript (Node.js ${{ matrix.node }})
     runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        # The Sovara plugin runs this package with whatever Node.js the user has.
+        node: [20, 22, 24.22.1]
     steps:
       - uses: actions/checkout@v5
         with:
           path: sovara-claude-code
       - uses: actions/setup-node@v5
         with:
-          node-version: 24.22.1
+          node-version: ${{ matrix.node }}
       - name: Check
         working-directory: sovara-claude-code/typescript
         run: npm ci && npm run check
+
+  typescript-result:
+    # The required "TypeScript" check: passes only when every Node.js version passed.
+    name: TypeScript
+    if: always()
+    needs: typescript
+    runs-on: ubuntu-latest
+    steps:
+      - run: test "${{ needs.typescript.result }}" = success

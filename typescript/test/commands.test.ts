@@ -16,7 +16,7 @@ const HEALTH = {
 };
 
 /** A fake exec server; every recording is trace-1 in project-1. */
-function fakeServer(refused: string[] = []) {
+function fakeServer(refused: string[] = [], missing: string[] = []) {
   const requests: Array<{ path: string; body: Record<string, any> }> = [];
   const fetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
     const path = new URL(String(input)).pathname;
@@ -25,6 +25,13 @@ function fakeServer(refused: string[] = []) {
     requests.push({ path, body });
     if (path === "/exec/traces" && refused.includes(body.project_name)) {
       return Response.json({ error: "forbidden", message: "No access." }, { status: 403 });
+    }
+    if (path === "/api/projects") {
+      if (missing.includes(body.name)) missing.splice(missing.indexOf(body.name), 1);
+      return Response.json({}, { status: 201 });
+    }
+    if (path === "/exec/traces" && missing.includes(body.project_name)) {
+      return Response.json({ error: "not_found", message: "Project not found." }, { status: 404 });
     }
     if (path === "/exec/traces") {
       return Response.json({
@@ -194,6 +201,24 @@ describe("plugin commands", () => {
     const opened = server.requests.filter((r) => r.path === "/exec/traces").map((r) => r.body.project_name);
     expect(opened).toEqual(["Secret", "my-repo"]);
     vi.unstubAllGlobals();
+  });
+
+  it("creates a missing project on a switch only with --create", async () => {
+    vi.stubEnv("SOVARA_API_KEY", "svra_key");
+    const server = fakeServer([], ["Typo", "Brand new"]);
+    const run = (name: string, fields: Record<string, unknown>) => handle(event(name, fields), { fetch: server.fetch });
+    await run("SessionStart", { source: "startup" });
+    vi.stubEnv("CLAUDE_CODE_SESSION_ID", "s1");
+    vi.stubEnv("PATH", ""); // without the CLI, use-project can't check the name itself
+
+    await useProject(["Typo"]);
+    const refused = JSON.parse((await run("UserPromptSubmit", { prompt: "One" }))!).hookSpecificOutput.additionalContext;
+    expect(refused.startsWith("Sovara couldn't switch this session to the project Typo")).toBe(true);
+    await useProject(["Brand", "new", "--create"]);
+    await run("UserPromptSubmit", { prompt: "Two" });
+
+    expect(server.requests.filter((r) => r.path === "/api/projects").map((r) => r.body.name)).toEqual(["Brand new"]);
+    expect(load("s1")!.project).toBe("Brand new");
   });
 
   it("keeps a project's trace input when switching back to it", async () => {

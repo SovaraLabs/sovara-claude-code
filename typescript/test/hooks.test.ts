@@ -3,6 +3,7 @@ import { appendFileSync, mkdirSync, mkdtempSync, statSync, writeFileSync } from 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { usePluginApiKey } from "../src/plugin.js";
 import { findLessons, handle, LESSONS_TIMEOUT_MS, LessonsTimeout, NO_LESSONS, NO_SESSION_ID } from "../src/hooks.js";
 import { load, NO_SESSION, stateDir } from "../src/state.js";
 
@@ -16,19 +17,26 @@ const HEALTH = {
 
 /** A fake exec server answering the runner-api 6 routes the hooks use. */
 function fakeServer(lessonText: string | null = "Run the tests first.") {
-  const requests: Array<{ path: string; body: Record<string, any> }> = [];
+  const requests: Array<{ url: string; path: string; body: Record<string, any>; headers: Headers }> = [];
   const lost = {
     recordings: 0, failingTurns: 0, failingStatus: 500, failingLessons: false, lessonStatus: 500, failingOpens: 0,
-    failingRecords: 0, turns: 0, lessons: lessonText,
+    failingRecords: 0, turns: 0, lessons: lessonText, missingProject: false, projectStatus: 201,
   };
   const fetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
     const path = new URL(String(input)).pathname;
     if (path === "/exec/health") return Response.json(HEALTH);
     const body = JSON.parse(String(init?.body ?? "{}"));
-    requests.push({ path, body });
+    requests.push({ url: String(input), path, body, headers: new Headers(init?.headers) });
     if (path === "/exec/traces" && lost.failingOpens > 0) {
       lost.failingOpens -= 1;
       return Response.json({ error: "internal_error", message: "x" }, { status: 500 });
+    }
+    if (path === "/api/projects") {
+      if (lost.projectStatus === 201) lost.missingProject = false;
+      return Response.json({}, { status: lost.projectStatus });
+    }
+    if (path === "/exec/traces" && lost.missingProject) {
+      return Response.json({ error: "not_found", message: "Project not found." }, { status: 404 });
     }
     if (path === "/exec/traces") {
       return Response.json({
@@ -257,7 +265,7 @@ describe("Claude Code hooks", () => {
     }
 
     const records = server.requests.filter((r) => r.path.endsWith("/record")).map((r) => r.body);
-    const ends = server.requests.filter((r) => r.path.endsWith("/end"));
+    const ends = server.requests.filter((r) => r.path.endsWith("/end")).map(({ path, body }) => ({ path, body }));
     expect(records.map((r) => r.turn_id)).toEqual(["turn-1", "turn-2"]);
     expect(ends).toEqual([
       { path: "/exec/traces/trace-1/turns/turn-1/end", body: { turn_output: "One.", step_uuid: records[0].step_uuid } },
@@ -304,6 +312,57 @@ describe("Claude Code hooks", () => {
     expect(started).toContain("Sovara project: my-repo.");
     await handle(event("UserPromptSubmit", { prompt: "hi" }), { fetch: server.fetch });
     expect(server.paths()[0]).toBe("/exec/traces");
+  });
+
+  it("points Claude at the connector's retrieve tool inside the Sovara plugin", async () => {
+    vi.stubEnv("CLAUDE_PLUGIN_ROOT", join(import.meta.dirname, ".."));
+    const started = await handle(event("SessionStart", { source: "startup" }), { fetch: fakeServer().fetch });
+    expect(started).toContain("call the Sovara connector's `retrieve` tool");
+    expect(started).not.toContain("sovara-claude-code find-lessons");
+  });
+
+  it("signs in with the plugin's API key setting unless SOVARA_API_KEY is set", async () => {
+    const agentTokens = async (apiKey: string) => {
+      vi.stubEnv("SOVARA_API_KEY", apiKey);
+      vi.stubEnv("CLAUDE_PLUGIN_OPTION_API_KEY", "svra_key_setting");
+      usePluginApiKey();
+      const server = fakeServer();
+      await handle(event("UserPromptSubmit", { session_id: `s-${apiKey || "none"}`, prompt: "hi" }), { fetch: server.fetch });
+      return server.requests.filter((r) => r.path === "/exec/traces").map((r) => r.headers.get("x-sovara-agent-token"));
+    };
+    expect(await agentTokens("")).toEqual(["svra_key_setting"]);
+    expect(await agentTokens("svra_key_env")).toEqual(["svra_key_env"]);
+  });
+
+  it("creates a missing project with the API key, then records to it", async () => {
+    vi.stubEnv("SOVARA_API_KEY", "svra_key_env");
+    for (const [status, opened] of [[201, true], [403, false]] as const) {
+      const server = fakeServer();
+      Object.assign(server.lost, { missingProject: true, projectStatus: status });
+      await handle(event("UserPromptSubmit", { session_id: `s-${status}`, prompt: "hi" }), { fetch: server.fetch });
+      const created = server.requests.find((r) => r.path === "/api/projects");
+      expect(created?.body).toEqual({ name: "my-repo", description: "Claude Code sessions." });
+      expect(created?.headers.get("x-sovara-agent-token")).toBe("svra_key_env");
+      expect(server.paths().includes("/turns")).toBe(opened);
+    }
+  });
+
+  it("creates the project on the server the SDK records to", async () => {
+    vi.stubEnv("SOVARA_API_KEY", "svra_key_env");
+    let sessions = 0;
+    const created = async () => {
+      const server = fakeServer();
+      sessions += 1;
+      server.lost.missingProject = true;
+      await handle(event("UserPromptSubmit", { session_id: `s-${sessions}`, prompt: "hi" }), { fetch: server.fetch });
+      return server.requests.find((r) => r.path === "/api/projects")?.url;
+    };
+    expect(await created()).toBe("http://exec.test/api/projects");
+    vi.stubEnv("SOVARA_EXEC_SERVER_URL", "");
+    expect(await created()).toBe("https://app.sovara-labs.com/api/projects");
+    mkdirSync(join(dir, ".sovara"), { recursive: true });
+    writeFileSync(join(dir, ".sovara", "app_session.json"), JSON.stringify({ version: 1, origin: "https://sovara.example/" }));
+    expect(await created()).toBe("https://sovara.example/api/projects");
   });
 
   it("names the trace after the session's first prompt", async () => {

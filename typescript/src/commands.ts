@@ -82,7 +82,7 @@ function list(current: string | null): string[] {
 /** Refuse a name that isn't one of the user's projects, so a typo doesn't create a project. */
 function checkExists(name: string): void {
   const projects = accessibleProjects();
-  if (!projects) return; // Without the CLI the name can't be checked; the server creates it if needed.
+  if (!projects) return; // Without the CLI the name can't be checked; a switch to a missing project is dropped.
   const names = projects.map((p) => String(p.name ?? ""));
   if (names.includes(name)) return;
   const close = names.find((n) => n.toLowerCase() === name.toLowerCase());
@@ -129,7 +129,7 @@ export async function useProject(args: string[], cwdArg?: string): Promise<strin
   if (state) {
     // The switch happens at the next prompt, so this turn ends in the trace it started in.
     const pending = name === current ? null : name;
-    save(id, { ...state, pending_project: pending });
+    save(id, { ...state, pending_project: pending, pending_create: pending !== null && create });
     lines.push(pending ? `This session records to ${name} from your next prompt.` : `This session already records to ${name}.`);
   }
   if (scope) {

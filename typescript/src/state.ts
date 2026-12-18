@@ -25,6 +25,8 @@ export type SessionState = {
   input_projects: string[];
   /** A project use-project chose; the session switches to it at the next prompt. */
   pending_project?: string | null;
+  /** Whether use-project's --create allows the pending project to be created if it doesn't exist. */
+  pending_create?: boolean;
   /** Claude Code's project directory, which commands run from its Bash tool don't get. */
   project_dir?: string;
   /** Whether SessionEnd closed the recording; a resumed session reopens it. */

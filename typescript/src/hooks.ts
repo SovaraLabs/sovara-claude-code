@@ -6,7 +6,9 @@
  * are swallowed, and recording requests run inside withShortRetries(), which gives each up after
  * 5 s. Lesson retrieval asks the organization's helper model and gets longer.
  */
-import { closeSync, fstatSync, openSync, readSync, statSync } from "node:fs";
+import { closeSync, fstatSync, openSync, readFileSync, readSync, statSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import {
   closeRecording,
@@ -29,6 +31,7 @@ import {
   type Usage,
 } from "@sovara/sdk";
 import { flushRecordings, jsonValue, withShortRetries } from "@sovara/sdk/integration";
+import { insidePlugin } from "./plugin.js";
 import { cwdOf, projectChoice } from "./project.js";
 import { load, NO_SESSION, prune, save, type SessionState } from "./state.js";
 
@@ -51,8 +54,10 @@ const FLUSH_MS = 5_000;
  */
 const sessionContext = (project: string) =>
   `Sovara project: ${project}. Sovara adds the lessons that apply to each prompt to the context `
-  + "automatically. To look up lessons for a different question during the task, run "
-  + '`sovara-claude-code find-lessons "<question>"` once instead of searching with the sovara CLI.';
+  + "automatically. To look up lessons for a different question during the task, "
+  + (insidePlugin()
+    ? "call the Sovara connector's `retrieve` tool once."
+    : 'run `sovara-claude-code find-lessons "<question>"` once instead of searching with the sovara CLI.');
 export const SWITCHED = "a switch in this session";
 export const NO_SESSION_ID = "Claude Code did not pass the session ID (CLAUDE_CODE_SESSION_ID); update Claude Code.";
 export const NO_LESSONS = "No Sovara lessons apply to this question.";
@@ -71,6 +76,9 @@ export function infoCommand(prompt: string): boolean {
 export class LessonsTimeout extends Error {
   override name = "LessonsTimeout";
 }
+
+/** Where the SDK records without SOVARA_SERVER_URL or a `sovara login` sign-in. */
+const HOSTED_URL = "https://app.sovara-labs.com";
 
 /** Errors meaning the recording no longer exists; an unknown write token is a 403 SovaraConfigError. */
 const LOST_RECORDING = new Set(["recording_inactive", "not_found"]);
@@ -225,22 +233,75 @@ export function traceName(event: HookEvent, prompt: string): string {
 
 /**
  * Open a recording of the session's trace; the same session always gets the same trace. The
- * recording opens at a prompt, so the trace is named after the session's first prompt.
+ * recording opens at a prompt, so the trace is named after the session's first prompt. With
+ * create, a missing project is created first when signed in with an API key.
  */
-export function open(project: string, event: SessionEvent, prompt: string, options: Options): Promise<string> {
-  return withShortRetries(() => openRecording({
+export async function open(
+  project: string, event: SessionEvent, prompt: string, options: Options, create: boolean,
+): Promise<string> {
+  const openTrace = () => withShortRetries(() => openRecording({
     projectName: project,
     name: traceName(event, prompt),
     traceId: `claude-code:${event.session_id}`,
     fetch: options.fetch,
   }));
+  try {
+    return await openTrace();
+  } catch (error) {
+    const missing = create && error instanceof RecordingError && error.code === "not_found";
+    if (missing && await createProject(project, options)) return openTrace();
+    throw error;
+  }
+}
+
+/** Where the SDK sends recordings: SOVARA_SERVER_URL, then the `sovara login` server, then hosted Sovara. */
+function sovaraUrl(): string {
+  const configured = process.env.SOVARA_SERVER_URL?.trim() || process.env.SOVARA_EXEC_SERVER_URL?.trim();
+  let signedIn: unknown;
+  try {
+    const session = JSON.parse(readFileSync(join(homedir(), ".sovara", "app_session.json"), "utf8"));
+    if (session?.version === 1) signedIn = session.origin;
+  } catch {
+    // Not signed in.
+  }
+  const url = configured || (typeof signedIn === "string" && /^https?:\/\//.test(signedIn) ? signedIn : HOSTED_URL);
+  return url.replace(/\/+$/, "");
+}
+
+/**
+ * Create a missing project with the API key, which needs the Create projects permission: recording
+ * with a key never creates its project, unlike a `sovara login` session. Resolves to whether the
+ * project exists now; false without a key or when the server refuses.
+ */
+async function createProject(project: string, options: Options): Promise<boolean> {
+  const key = process.env.SOVARA_API_KEY?.trim();
+  if (!key) return false;
+  const url = sovaraUrl();
+  try {
+    const response = await (options.fetch ?? fetch)(`${url}/api/projects`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-sovara-agent-token": key,
+        "x-sovara-contract": "app-api",
+        "x-sovara-contract-version": "6",
+      },
+      body: JSON.stringify({ name: project, description: "Claude Code sessions." }),
+      redirect: "manual",
+      signal: AbortSignal.timeout(5_000),
+    });
+    // 409: another session created it first.
+    return response.status === 201 || response.status === 409;
+  } catch {
+    return false;
+  }
 }
 
 /** Reopen a resumed session's trace in its own project, keeping its input and counters. */
 async function reopen(
   event: SessionEvent, state: SessionState, prompt: string, options: Options,
 ): Promise<SessionState> {
-  const reopened = { ...state, session: await open(state.project, event, prompt, options), turn: null, closed: false };
+  const reopened = { ...state, session: await open(state.project, event, prompt, options, true), turn: null, closed: false };
   save(event.session_id, reopened);
   return reopened;
 }
@@ -256,8 +317,9 @@ async function active(
 /**
  * Move the session to the project use-project chose, at the start of a turn. The project is part of
  * the trace's identity, so the session continues in a trace there; the current recording is closed.
- * A project the server refuses is dropped and the session stays where it is, with a note for
- * Claude; a failure that may pass leaves the switch for the next prompt.
+ * A project the server refuses, or that doesn't exist and use-project didn't --create, is dropped
+ * and the session stays where it is, with a note for Claude; a failure that may pass leaves the
+ * switch for the next prompt.
  */
 async function switchProject(
   event: SessionEvent, state: SessionState, prompt: string, options: Options,
@@ -265,13 +327,15 @@ async function switchProject(
   const project = state.pending_project!;
   let session: string;
   try {
-    session = await open(project, event, prompt, options);
+    session = await open(project, event, prompt, options, state.pending_create ?? false);
   } catch (error) {
-    if (error instanceof SovaraConfigError) {
-      const kept = { ...state, pending_project: null };
+    const missing = error instanceof RecordingError && error.code === "not_found";
+    if (error instanceof SovaraConfigError || missing) {
+      const kept = { ...state, pending_project: null, pending_create: false };
       save(event.session_id, kept);
       return [kept, `Sovara couldn't switch this session to the project ${project}: the server refused `
-        + `it (check the name and your access). The session still records to ${state.project}.`];
+        + `it (check the name and your access; add --create for a new project). The session still `
+        + `records to ${state.project}.`];
     }
     if (error instanceof RecordingError) return [state, null];
     throw error;
@@ -285,7 +349,7 @@ async function switchProject(
     }
   }
   const switched = {
-    ...state, session, project, project_source: SWITCHED, pending_project: null, turn: null, lessons: null,
+    ...state, session, project, project_source: SWITCHED, pending_project: null, pending_create: false, turn: null, lessons: null,
     closed: false,
   };
   save(event.session_id, switched);
@@ -394,7 +458,7 @@ async function userPromptSubmit(event: SessionEvent, options: Options) {
     const lost = (error instanceof SovaraConfigError && error.status === 403)
       || (error instanceof RecordingError && LOST_RECORDING.has(error.code));
     if (!lost) throw error;
-    state = { ...state, session: await open(state.project, event, prompt, options) };
+    state = { ...state, session: await open(state.project, event, prompt, options, true) };
     turn = await beginTurn(state, prompt, first, options);
   }
   // Saved before retrieving lessons, so later steps join this turn even if retrieval fails.

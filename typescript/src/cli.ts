@@ -5,6 +5,7 @@
  * `sovara-claude-code hook` reads one Claude Code hook event from stdin. The other commands are for
  * people and Claude: `status`, `projects`, `use-project`, `find-lessons` and `statusline`.
  */
+import { usePluginApiKey } from "./plugin.js";
 import { statusline } from "./statusline.js";
 
 const USAGE = `usage: sovara-claude-code <command>
@@ -57,6 +58,7 @@ async function run(command: string, args: string[]): Promise<number> {
 }
 
 async function main(): Promise<number> {
+  usePluginApiKey();
   const args = process.argv.slice(2);
   const [command = "", ...rest] = args;
   if (args.length === 1 && command === "hook") return hook();
