@@ -39,3 +39,12 @@ jobs:
       - name: Check
         working-directory: sovara-claude-code/typescript
         run: npm ci && npm run check
+
+  typescript-result:
+    # The required "TypeScript" check: passes only when every Node.js version passed.
+    name: TypeScript
+    if: always()
+    needs: typescript
+    runs-on: ubuntu-latest
+    steps:
+      - run: test "${{ needs.typescript.result }}" = success
