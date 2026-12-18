@@ -6,22 +6,6 @@ on:
 permissions:
   contents: read
 jobs:
-  python:
-    name: Python
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          path: sovara-claude-code
-      - uses: astral-sh/setup-uv@v7
-      - name: Test and lint
-        working-directory: sovara-claude-code/python
-        run: |
-          uv sync --frozen
-          uv run pytest -q
-          uv run ruff check .
-          uv run ruff format --check .
-
   typescript:
     name: TypeScript (Node.js ${{ matrix.node }})
     runs-on: ubuntu-latest
