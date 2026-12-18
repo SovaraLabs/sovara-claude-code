@@ -1,6 +1,6 @@
 {
   "name": "@sovara/claude-code",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "Bring your team's domain knowledge into Claude Code and review agent sessions together with Sovara.",
   "type": "module",
   "license": "MIT",
@@ -10,7 +10,11 @@
     "directory": "typescript"
   },
   "homepage": "https://github.com/SovaraLabs/sovara-claude-code#readme",
-  "keywords": ["sovara", "claude-code", "observability"],
+  "keywords": [
+    "sovara",
+    "claude-code",
+    "observability"
+  ],
   "bin": {
     "sovara-claude-code": "dist/cli.js"
   },
@@ -20,7 +24,11 @@
       "import": "./dist/index.js"
     }
   },
-  "files": ["dist", "README.md", "LICENSE"],
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
   "engines": {
     "node": ">=20"
   },
