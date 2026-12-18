@@ -233,9 +233,12 @@ export function traceName(event: HookEvent, prompt: string): string {
 
 /**
  * Open a recording of the session's trace; the same session always gets the same trace. The
- * recording opens at a prompt, so the trace is named after the session's first prompt.
+ * recording opens at a prompt, so the trace is named after the session's first prompt. With
+ * create, a missing project is created first when signed in with an API key.
  */
-export async function open(project: string, event: SessionEvent, prompt: string, options: Options): Promise<string> {
+export async function open(
+  project: string, event: SessionEvent, prompt: string, options: Options, create = true,
+): Promise<string> {
   const openTrace = () => withShortRetries(() => openRecording({
     projectName: project,
     name: traceName(event, prompt),
@@ -245,10 +248,9 @@ export async function open(project: string, event: SessionEvent, prompt: string,
   try {
     return await openTrace();
   } catch (error) {
-    if (!(error instanceof RecordingError && error.code === "not_found") || !(await createProject(project, options))) {
-      throw error;
-    }
-    return openTrace();
+    const missing = create && error instanceof RecordingError && error.code === "not_found";
+    if (missing && await createProject(project, options)) return openTrace();
+    throw error;
   }
 }
 
@@ -315,8 +317,9 @@ async function active(
 /**
  * Move the session to the project use-project chose, at the start of a turn. The project is part of
  * the trace's identity, so the session continues in a trace there; the current recording is closed.
- * A project the server refuses is dropped and the session stays where it is, with a note for
- * Claude; a failure that may pass leaves the switch for the next prompt.
+ * A project the server refuses, or that doesn't exist and use-project didn't --create, is dropped
+ * and the session stays where it is, with a note for Claude; a failure that may pass leaves the
+ * switch for the next prompt.
  */
 async function switchProject(
   event: SessionEvent, state: SessionState, prompt: string, options: Options,
@@ -324,10 +327,11 @@ async function switchProject(
   const project = state.pending_project!;
   let session: string;
   try {
-    session = await open(project, event, prompt, options);
+    session = await open(project, event, prompt, options, state.pending_create ?? false);
   } catch (error) {
-    if (error instanceof SovaraConfigError) {
-      const kept = { ...state, pending_project: null };
+    const missing = error instanceof RecordingError && error.code === "not_found";
+    if (error instanceof SovaraConfigError || missing) {
+      const kept = { ...state, pending_project: null, pending_create: false };
       save(event.session_id, kept);
       return [kept, `Sovara couldn't switch this session to the project ${project}: the server refused `
         + `it (check the name and your access). The session still records to ${state.project}.`];
@@ -344,7 +348,7 @@ async function switchProject(
     }
   }
   const switched = {
-    ...state, session, project, project_source: SWITCHED, pending_project: null, turn: null, lessons: null,
+    ...state, session, project, project_source: SWITCHED, pending_project: null, pending_create: false, turn: null, lessons: null,
     closed: false,
   };
   save(event.session_id, switched);
