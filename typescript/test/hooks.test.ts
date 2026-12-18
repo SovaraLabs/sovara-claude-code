@@ -3,6 +3,7 @@ import { appendFileSync, mkdirSync, mkdtempSync, statSync, writeFileSync } from 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { usePluginApiKey } from "../src/plugin.js";
 import { findLessons, handle, LESSONS_TIMEOUT_MS, LessonsTimeout, NO_LESSONS, NO_SESSION_ID } from "../src/hooks.js";
 import { load, NO_SESSION, stateDir } from "../src/state.js";
 
@@ -16,7 +17,7 @@ const HEALTH = {
 
 /** A fake exec server answering the runner-api 6 routes the hooks use. */
 function fakeServer(lessonText: string | null = "Run the tests first.") {
-  const requests: Array<{ path: string; body: Record<string, any> }> = [];
+  const requests: Array<{ path: string; body: Record<string, any>; headers: Headers }> = [];
   const lost = {
     recordings: 0, failingTurns: 0, failingStatus: 500, failingLessons: false, lessonStatus: 500, failingOpens: 0,
     failingRecords: 0, turns: 0, lessons: lessonText,
@@ -25,7 +26,7 @@ function fakeServer(lessonText: string | null = "Run the tests first.") {
     const path = new URL(String(input)).pathname;
     if (path === "/exec/health") return Response.json(HEALTH);
     const body = JSON.parse(String(init?.body ?? "{}"));
-    requests.push({ path, body });
+    requests.push({ path, body, headers: new Headers(init?.headers) });
     if (path === "/exec/traces" && lost.failingOpens > 0) {
       lost.failingOpens -= 1;
       return Response.json({ error: "internal_error", message: "x" }, { status: 500 });
@@ -257,7 +258,7 @@ describe("Claude Code hooks", () => {
     }
 
     const records = server.requests.filter((r) => r.path.endsWith("/record")).map((r) => r.body);
-    const ends = server.requests.filter((r) => r.path.endsWith("/end"));
+    const ends = server.requests.filter((r) => r.path.endsWith("/end")).map(({ path, body }) => ({ path, body }));
     expect(records.map((r) => r.turn_id)).toEqual(["turn-1", "turn-2"]);
     expect(ends).toEqual([
       { path: "/exec/traces/trace-1/turns/turn-1/end", body: { turn_output: "One.", step_uuid: records[0].step_uuid } },
@@ -304,6 +305,26 @@ describe("Claude Code hooks", () => {
     expect(started).toContain("Sovara project: my-repo.");
     await handle(event("UserPromptSubmit", { prompt: "hi" }), { fetch: server.fetch });
     expect(server.paths()[0]).toBe("/exec/traces");
+  });
+
+  it("points Claude at the connector's retrieve tool inside the Sovara plugin", async () => {
+    vi.stubEnv("CLAUDE_PLUGIN_ROOT", join(import.meta.dirname, ".."));
+    const started = await handle(event("SessionStart", { source: "startup" }), { fetch: fakeServer().fetch });
+    expect(started).toContain("call the Sovara connector's `retrieve` tool");
+    expect(started).not.toContain("sovara-claude-code find-lessons");
+  });
+
+  it("signs in with the plugin's API key setting unless SOVARA_API_KEY is set", async () => {
+    const agentTokens = async (apiKey: string) => {
+      vi.stubEnv("SOVARA_API_KEY", apiKey);
+      vi.stubEnv("CLAUDE_PLUGIN_OPTION_API_KEY", "svra_key_setting");
+      usePluginApiKey();
+      const server = fakeServer();
+      await handle(event("UserPromptSubmit", { session_id: `s-${apiKey || "none"}`, prompt: "hi" }), { fetch: server.fetch });
+      return server.requests.filter((r) => r.path === "/exec/traces").map((r) => r.headers.get("x-sovara-agent-token"));
+    };
+    expect(await agentTokens("")).toEqual(["svra_key_setting"]);
+    expect(await agentTokens("svra_key_env")).toEqual(["svra_key_env"]);
   });
 
   it("names the trace after the session's first prompt", async () => {

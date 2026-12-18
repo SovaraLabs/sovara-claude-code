@@ -29,6 +29,7 @@ import {
   type Usage,
 } from "@sovara/sdk";
 import { flushRecordings, jsonValue, withShortRetries } from "@sovara/sdk/integration";
+import { insidePlugin } from "./plugin.js";
 import { cwdOf, projectChoice } from "./project.js";
 import { load, NO_SESSION, prune, save, type SessionState } from "./state.js";
 
@@ -51,8 +52,10 @@ const FLUSH_MS = 5_000;
  */
 const sessionContext = (project: string) =>
   `Sovara project: ${project}. Sovara adds the lessons that apply to each prompt to the context `
-  + "automatically. To look up lessons for a different question during the task, run "
-  + '`sovara-claude-code find-lessons "<question>"` once instead of searching with the sovara CLI.';
+  + "automatically. To look up lessons for a different question during the task, "
+  + (insidePlugin()
+    ? "call the Sovara connector's `retrieve` tool once."
+    : 'run `sovara-claude-code find-lessons "<question>"` once instead of searching with the sovara CLI.');
 export const SWITCHED = "a switch in this session";
 export const NO_SESSION_ID = "Claude Code did not pass the session ID (CLAUDE_CODE_SESSION_ID); update Claude Code.";
 export const NO_LESSONS = "No Sovara lessons apply to this question.";

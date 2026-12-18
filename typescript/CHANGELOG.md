@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Inside the Sovara plugin, sign in with the plugin's API key setting when `SOVARA_API_KEY` is not
+  set, and point Claude to the Sovara connector's `retrieve` tool for lessons on other questions.
+- Runs on Node.js 20 and newer.
+
 ## 0.4.0
 
 - Breaking: the plugin is named `sovara`, so its commands are `/sovara:status` and so on. Reinstall it:
