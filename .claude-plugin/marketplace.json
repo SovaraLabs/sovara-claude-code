@@ -7,11 +7,11 @@
     {
       "name": "sovara",
       "source": "./plugin",
-      "description": "Bring your team's domain knowledge into Claude Code and review agent sessions together with Sovara.",
-      "version": "0.4.0"
+      "description": "Retired: install the Sovara plugin from Claude Code's plugin directory instead. This version does nothing.",
+      "version": "0.5.0"
     }
   ],
   "metadata": {
-    "description": "Bring your team's domain knowledge into Claude Code and review agent sessions together with Sovara."
+    "description": "Retired: install the Sovara plugin from Claude Code's plugin directory instead. This version does nothing."
   }
 }
