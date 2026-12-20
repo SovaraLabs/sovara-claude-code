@@ -5,14 +5,10 @@ Capture business rules, expert guidance, and lessons from experience in a shared
 knowledge base. Deliver relevant knowledge to agents as they work, review how
 they use it, and improve it together.
 
-Bring your team's domain knowledge into Claude Code and review agent sessions together with Sovara. This package uses Node.js.
-
-```sh
-npm install -g @sovara/claude-code
-```
-
-Follow the [setup guide](https://github.com/SovaraLabs/sovara-claude-code#setup)
-to connect Sovara and enable the Claude Code plugin.
+This package is the program the Sovara plugin for Claude Code runs to record sessions and add
+your team's lessons to prompts. The plugin bundles it, so you don't install it yourself: install
+the **Sovara** plugin from Claude Code's plugin directory and follow the
+[Claude Code setup guide](https://docs.sovara-labs.com/integrations/claude-code).
 
 ## License
 
