@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Inside the Sovara plugin, point Claude to the Sovara connector's `lessons_shell` tool for
+  lessons on other questions.
+
 ## 0.5.0
 
 - Inside the Sovara plugin, sign in with the plugin's API key setting when `SOVARA_API_KEY` is not

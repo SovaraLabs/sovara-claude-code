@@ -56,7 +56,7 @@ const sessionContext = (project: string) =>
   `Sovara project: ${project}. Sovara adds the lessons that apply to each prompt to the context `
   + "automatically. To look up lessons for a different question during the task, "
   + (insidePlugin()
-    ? "call the Sovara connector's `retrieve` tool once."
+    ? "look for lessons about it once with the Sovara connector's `lessons_shell` tool, if it is available."
     : 'run `sovara-claude-code find-lessons "<question>"` once instead of searching with the sovara CLI.');
 export const SWITCHED = "a switch in this session";
 export const NO_SESSION_ID = "Claude Code did not pass the session ID (CLAUDE_CODE_SESSION_ID); update Claude Code.";

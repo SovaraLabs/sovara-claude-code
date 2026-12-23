@@ -314,10 +314,10 @@ describe("Claude Code hooks", () => {
     expect(server.paths()[0]).toBe("/exec/traces");
   });
 
-  it("points Claude at the connector's retrieve tool inside the Sovara plugin", async () => {
+  it("points Claude at the connector's lessons_shell tool inside the Sovara plugin", async () => {
     vi.stubEnv("CLAUDE_PLUGIN_ROOT", join(import.meta.dirname, ".."));
     const started = await handle(event("SessionStart", { source: "startup" }), { fetch: fakeServer().fetch });
-    expect(started).toContain("call the Sovara connector's `retrieve` tool");
+    expect(started).toContain("the Sovara connector's `lessons_shell` tool");
     expect(started).not.toContain("sovara-claude-code find-lessons");
   });
 
