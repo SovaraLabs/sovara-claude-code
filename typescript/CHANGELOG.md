@@ -3,7 +3,8 @@
 ## Unreleased
 
 - Point Claude to the Sovara connector's `lessons_shell` tool for lessons on other questions, and
-  remove the `find-lessons` command.
+  remove the `sovara-claude-code find-lessons` command. The Sovara plugin's
+  `/sovara:find-lessons` stays.
 
 ## 0.5.0
 
