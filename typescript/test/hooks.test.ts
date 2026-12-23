@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { usePluginApiKey } from "../src/plugin.js";
-import { findLessons, handle, LESSONS_TIMEOUT_MS, LessonsTimeout, NO_LESSONS, NO_SESSION_ID } from "../src/hooks.js";
+import { handle, LESSONS_TIMEOUT_MS } from "../src/hooks.js";
 import { load, NO_SESSION, stateDir } from "../src/state.js";
 
 const TOKEN = "write-token-secret";
@@ -127,7 +127,7 @@ describe("Claude Code hooks", () => {
 
     const context = JSON.parse(started!).hookSpecificOutput.additionalContext;
     expect(context).toContain("Sovara project: my-repo.");
-    expect(context).toContain("sovara-claude-code find-lessons");
+    expect(context).toContain("Sovara connector's `lessons_shell` tool");
     expect(JSON.parse(output!).hookSpecificOutput.additionalContext).toBe("Run the tests first.");
     expect(server.paths()).toEqual([
       "/exec/traces", "/turns", "/exec/log-fields", "/lesson-retrievals", "/steps/record", "/steps/record",
@@ -314,13 +314,6 @@ describe("Claude Code hooks", () => {
     expect(server.paths()[0]).toBe("/exec/traces");
   });
 
-  it("points Claude at the connector's lessons_shell tool inside the Sovara plugin", async () => {
-    vi.stubEnv("CLAUDE_PLUGIN_ROOT", join(import.meta.dirname, ".."));
-    const started = await handle(event("SessionStart", { source: "startup" }), { fetch: fakeServer().fetch });
-    expect(started).toContain("the Sovara connector's `lessons_shell` tool");
-    expect(started).not.toContain("sovara-claude-code find-lessons");
-  });
-
   it("signs in with the plugin's API key setting unless SOVARA_API_KEY is set", async () => {
     const agentTokens = async (apiKey: string) => {
       vi.stubEnv("SOVARA_API_KEY", apiKey);
@@ -443,34 +436,5 @@ describe("Claude Code hooks", () => {
     const [first, second] = server.records().map((r) => r.outcome.value.output.usage ?? null);
     expect(first).toBeNull();
     expect(second.input_tokens).toBe(12);
-  });
-
-  it("retrieves lessons for a question in the current session", async () => {
-    const server = fakeServer();
-    expect(await findLessons("How do we deploy?", { fetch: server.fetch })).toBe(NO_SESSION_ID);
-    vi.stubEnv("CLAUDE_CODE_SESSION_ID", "s1");
-    expect(await findLessons("How do we deploy?", { fetch: server.fetch })).toBe(NO_SESSION);
-
-    await handle(event("SessionStart", { source: "startup" }), { fetch: server.fetch });
-    await handle(event("UserPromptSubmit", { prompt: "hi" }), { fetch: server.fetch });
-    vi.stubEnv("CLAUDE_CODE_SESSION_ID", "s1");
-    expect(await findLessons("How do we deploy?", { fetch: server.fetch })).toBe("Run the tests first.");
-    const retrieval = server.requests.at(-1)!.body;
-    expect([retrieval.context, retrieval.turn_id]).toEqual(["How do we deploy?", "turn-1"]);
-
-    server.lost.lessons = null;
-    expect(await findLessons("Anything?", { fetch: server.fetch })).toBe(NO_LESSONS);
-
-    // Sovara being slow is an error, not "no lessons".
-    server.lost.failingLessons = true;
-    server.lost.lessonStatus = 503;
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    try {
-      const slow = expect(findLessons("Anything?", { fetch: server.fetch })).rejects.toBeInstanceOf(LessonsTimeout);
-      await vi.advanceTimersByTimeAsync(LESSONS_TIMEOUT_MS);
-      await slow;
-    } finally {
-      vi.useRealTimers();
-    }
   });
 });

@@ -3,7 +3,7 @@
  * Command line for the Claude Code plugin.
  *
  * `sovara-claude-code hook` reads one Claude Code hook event from stdin. The other commands are for
- * people and Claude: `status`, `projects`, `use-project`, `find-lessons` and `statusline`.
+ * people and Claude: `status`, `projects`, `use-project` and `statusline`.
  */
 import { usePluginApiKey } from "./plugin.js";
 import { statusline } from "./statusline.js";
@@ -14,7 +14,6 @@ const USAGE = `usage: sovara-claude-code <command>
   projects                                  the current project and the ones you can use
   use-project NAME [--save local|team|user] [--create]
                                             record this session to NAME; --save keeps it
-  find-lessons QUESTION                     the team's lessons for a question
   statusline                                a short status for Claude Code's status line
   hook                                      run by the plugin's hooks`;
 
@@ -43,12 +42,10 @@ async function hook(): Promise<number> {
 async function run(command: string, args: string[]): Promise<number> {
   // Loaded here, so the status line, which Claude Code runs on every refresh, doesn't load the SDK.
   const { projects, status, useProject, UsageError } = await import("./commands.js");
-  const { findLessons } = await import("./hooks.js");
   try {
     if (command === "status") process.stdout.write(`${status()}\n`);
     else if (command === "projects") process.stdout.write(`${projects()}\n`);
-    else if (command === "use-project") process.stdout.write(`${await useProject(args)}\n`);
-    else process.stdout.write(`${await findLessons(args.join(" ").trim())}\n`);
+    else process.stdout.write(`${await useProject(args)}\n`);
     return 0;
   } catch (error) {
     if (error instanceof UsageError) console.error(error.message);
@@ -66,7 +63,7 @@ async function main(): Promise<number> {
     process.stdout.write(`${statusline(await readEvent())}\n`);
     return 0;
   }
-  if (["status", "projects", "use-project"].includes(command) || (command === "find-lessons" && rest.join(" ").trim())) {
+  if (["status", "projects", "use-project"].includes(command)) {
     return run(command, rest);
   }
   console.error(USAGE);

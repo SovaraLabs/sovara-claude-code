@@ -31,9 +31,8 @@ import {
   type Usage,
 } from "@sovara/sdk";
 import { flushRecordings, jsonValue, withShortRetries } from "@sovara/sdk/integration";
-import { insidePlugin } from "./plugin.js";
 import { cwdOf, projectChoice } from "./project.js";
-import { load, NO_SESSION, prune, save, type SessionState } from "./state.js";
+import { load, prune, save, type SessionState } from "./state.js";
 
 export type HookEvent = { hook_event_name?: string; session_id?: string; [field: string]: unknown };
 type Options = { fetch?: typeof globalThis.fetch };
@@ -54,13 +53,9 @@ const FLUSH_MS = 5_000;
  */
 const sessionContext = (project: string) =>
   `Sovara project: ${project}. Sovara adds the lessons that apply to each prompt to the context `
-  + "automatically. To look up lessons for a different question during the task, "
-  + (insidePlugin()
-    ? "look for lessons about it once with the Sovara connector's `lessons_shell` tool, if it is available."
-    : 'run `sovara-claude-code find-lessons "<question>"` once instead of searching with the sovara CLI.');
+  + "automatically. If the task raises a different question, search and read lessons with the Sovara "
+  + "connector's `lessons_shell` tool, if it is available.";
 export const SWITCHED = "a switch in this session";
-export const NO_SESSION_ID = "Claude Code did not pass the session ID (CLAUDE_CODE_SESSION_ID); update Claude Code.";
-export const NO_LESSONS = "No Sovara lessons apply to this question.";
 /**
  * This plugin's informational slash commands (plugin/commands). /propose-lesson and /fix-issue are
  * real tasks and are treated like any prompt.
@@ -621,19 +616,4 @@ export async function handle(event: HookEvent, options: Options = {}): Promise<s
     console.error(`[sovara] Claude Code hook failed event=${String(event.hook_event_name)} error_type=${type}`);
     return null;
   }
-}
-
-/**
- * Resolve to the lessons for a question, retrieved in the calling session's recording, or reject
- * with LessonsTimeout. Claude Code passes the session ID to the commands Claude runs in
- * CLAUDE_CODE_SESSION_ID.
- */
-export async function findLessons(question: string, options: Options = {}): Promise<string> {
-  const deadline = Date.now() + LESSONS_TIMEOUT_MS;
-  const sessionId = process.env.CLAUDE_CODE_SESSION_ID?.trim();
-  if (!sessionId) return NO_SESSION_ID;
-  const state = load(sessionId);
-  if (!state?.session) return NO_SESSION;
-  const found = await retrieve(state.turn ?? state.session, question, options, deadline);
-  return found ? found.text : NO_LESSONS;
 }
