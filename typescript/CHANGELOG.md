@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.0
+
+- Point Claude to the Sovara connector's `lessons_shell` tool for lessons on other questions, and
+  remove the `sovara-claude-code find-lessons` command. The Sovara plugin's
+  `/sovara:find-lessons` stays.
+
 ## 0.5.0
 
 - Inside the Sovara plugin, sign in with the plugin's API key setting when `SOVARA_API_KEY` is not

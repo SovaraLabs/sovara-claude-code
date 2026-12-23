@@ -48,7 +48,7 @@ const SAFE_ID = /^[A-Za-z0-9_-]{1,128}$/;
 
 /**
  * The state directory, `~/.sovara/claude-code`. Not Claude Code's plugin data directory: Claude
- * Code sets CLAUDE_PLUGIN_DATA only for hooks, and the `find-lessons` command Claude runs must find the
+ * Code sets CLAUDE_PLUGIN_DATA only for hooks, and the commands Claude runs must find the
  * same state.
  */
 export function stateDir(): string {
