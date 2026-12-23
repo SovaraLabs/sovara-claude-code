@@ -54,7 +54,7 @@ const FLUSH_MS = 5_000;
 const sessionContext = (project: string) =>
   `Sovara project: ${project}. Sovara adds the lessons that apply to each prompt to the context `
   + "automatically. If the task raises a different question, search and read lessons with the Sovara "
-  + "connector's `lessons_shell` tool, passing this project, if it is available.";
+  + "connector's `lessons_shell` tool, if it is available. It takes `project` and, inside `body`, `command`.";
 export const SWITCHED = "a switch in this session";
 /**
  * This plugin's informational slash commands (plugin/commands). /propose-lesson and /fix-issue are
