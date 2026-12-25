@@ -7,7 +7,7 @@ import { projects, status, useProject, UsageError } from "../src/commands.js";
 import { statusline } from "../src/statusline.js";
 import { handle } from "../src/hooks.js";
 import { projectChoice } from "../src/project.js";
-import { load } from "../src/state.js";
+import { load, NOT_RECORDING } from "../src/state.js";
 
 const HEALTH = {
   status: "ok",
@@ -125,6 +125,23 @@ describe("plugin commands", () => {
     ]);
     expect(statusline({ session_id: "s1" })).toBe("Sovara: Lending team · lessons on 1/1 prompts");
     expect(statusline({})).toBe("Sovara: not recording");
+  });
+
+  it("says when the session isn't recorded, until a prompt opens its trace", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const refused = ["my-repo"];
+    const server = fakeServer(refused);
+    await handle(event("SessionStart", { source: "startup" }), { fetch: server.fetch });
+    await handle(event("UserPromptSubmit", { prompt: "/sovara:status" }), { fetch: server.fetch });
+    vi.stubEnv("CLAUDE_CODE_SESSION_ID", "s1");
+    expect(status()).toBe(`Sovara project: my-repo (from the working folder's name)\n${NOT_RECORDING}`);
+
+    refused.length = 0;
+    await handle(event("UserPromptSubmit", { prompt: "/sovara:status" }), { fetch: server.fetch });
+    expect(status()).toContain("/trace/trace-1");
+
+    await handle(event("SessionEnd"), { fetch: server.fetch });
+    expect(status()).toContain(NOT_RECORDING);
   });
 
   it("switches the session to another project and saves the choice", async () => {
