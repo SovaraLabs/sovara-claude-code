@@ -42,6 +42,11 @@ export type SessionState = {
 /** Shown when a session has no state, e.g. Sovara was off or not signed in when it started. */
 export const NO_SESSION = "Sovara is not recording this Claude Code session, so no lessons are available.";
 
+/** Shown when a session's trace could not be opened, e.g. without a sign-in. */
+export const NOT_RECORDING = "Not recording: Sovara couldn't open a trace for this session. In a terminal, run "
+  + "`sovara status`, and `sovara login` if you aren't signed in. If you use an API key, check that it is valid and "
+  + "can use this project. Then send another prompt.";
+
 /** A session whose SessionEnd never ran (a crash) is forgotten after this long. */
 const STALE_AFTER_MS = 7 * 24 * 3600 * 1000;
 const SAFE_ID = /^[A-Za-z0-9_-]{1,128}$/;

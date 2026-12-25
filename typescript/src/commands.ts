@@ -6,7 +6,7 @@
  */
 import { execFileSync } from "node:child_process";
 import { isSaveScope, projectChoice, saveProject, type SaveScope } from "./project.js";
-import { load, NO_SESSION, save, type SessionState } from "./state.js";
+import { load, NO_SESSION, NOT_RECORDING, save, type SessionState } from "./state.js";
 
 /** A recording handle is the SDK's versioned token: this prefix and base64 JSON. */
 const HANDLE_PREFIX = "sovara-recording-1.";
@@ -45,6 +45,8 @@ export function status(): string {
   const state = load(id);
   if (!state) return NO_SESSION;
   const lines = [`Sovara project: ${state.project} (from ${state.project_source})`];
+  // Every prompt opens the recording, this command's too, so none here means that opening it failed.
+  if (!state.session || state.closed) return [...lines, NOT_RECORDING].join("\n");
   for (const [label, url] of [["Project page", projectUrl(state)], ["This session's trace", traceUrl(state)]]) {
     if (url) lines.push(`${label}: ${url}`);
   }
