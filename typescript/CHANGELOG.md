@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.1
+
+- `sovara-claude-code status` says when a session isn't being recorded and what to do about it,
+  instead of showing the project without a trace link.
+
 ## 0.6.0
 
 - Point Claude to the Sovara connector's `lessons_shell` tool for lessons on other questions, and
